@@ -15,9 +15,6 @@ const FRONTMATTER_PATTERN = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
 const TITLE_MAX_LENGTH = 160;
 const EXCERPT_MAX_LENGTH = 240;
 const TAG_PATTERN = /(^|\s)#([^\s#.,!?;:()\[\]"']+)/g;
-const VOID_HTML_ELEMENTS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
-]);
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -32,14 +29,13 @@ function escapeHtml(value: string): string {
 function renderMarkdownWithTags(markdown: string): { html: string; tags: string[] } {
   const tags = new Set<string>();
   let suppressTags = 0;
-  let rawHtmlDepth = 0;
   const renderer = new Renderer();
   const defaultText = renderer.text;
   const defaultLink = renderer.link;
-  const defaultHtml = renderer.html;
+  const defaultImage = renderer.image;
 
   const renderText = function (this: Renderer, token: Parameters<Renderer['text']>[0]): string {
-    if (suppressTags > 0 || rawHtmlDepth > 0 || token.type === 'escape') {
+    if (suppressTags > 0 || token.type === 'escape') {
       return defaultText.call(this, token);
     }
 
@@ -74,21 +70,10 @@ function renderMarkdownWithTags(markdown: string): { html: string; tags: string[
     }
   };
   renderer.html = function (token) {
-    const html = token.text;
-    const result = defaultHtml.call(this, token);
-    const tagPattern = /<\/?([a-z][\w:-]*)(?:\s[^>]*)?>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = tagPattern.exec(html)) !== null) {
-      const isClosing = match[0].startsWith('</');
-      const isSelfClosing = /\/\s*>$/.test(match[0]);
-      const tagName = match[1].toLowerCase();
-      if (isClosing) {
-        rawHtmlDepth = Math.max(0, rawHtmlDepth - 1);
-      } else if (!isSelfClosing && !VOID_HTML_ELEMENTS.has(tagName)) {
-        rawHtmlDepth += 1;
-      }
-    }
-    return result;
+    return escapeHtml(token.text);
+  };
+  renderer.image = function (token) {
+    return defaultImage.call(this, token).replace(/^<img\b/i, '<img loading="lazy" decoding="async"');
   };
 
   return {

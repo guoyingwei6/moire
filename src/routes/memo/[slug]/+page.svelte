@@ -86,6 +86,10 @@
 </main>
 
 <style>
+  :global(body.classic) .memo-page {
+    --memo-accent-color: #9a6700;
+  }
+
   .memo-page {
     box-sizing: border-box;
     width: min(100% - 2rem, 48rem);
@@ -98,7 +102,7 @@
   }
 
   .back-link {
-    color: var(--accent-color, #9a6700);
+    color: var(--memo-accent-color, var(--accent-color, #9a6700));
     font-size: 0.9rem;
     text-decoration: none;
   }
@@ -144,7 +148,7 @@
   }
 
   .memo-content :global(a) {
-    color: var(--accent-color, #9a6700);
+    color: var(--memo-accent-color, var(--accent-color, #9a6700));
   }
 
   .memo-content :global(img) {
@@ -177,7 +181,7 @@
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--accent-color, #9a6700);
+    color: var(--memo-accent-color, var(--accent-color, #9a6700));
     font: inherit;
   }
 
