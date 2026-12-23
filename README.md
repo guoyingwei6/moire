@@ -6,11 +6,13 @@
 
 ## 站点与部署
 
-- Cloudflare Pages 项目：`moire-development`，生产别名：<https://moire-development.pages.dev/>
-- GitHub Pages：<https://guoyingwei6.github.io/moire/>
-- Cloudflare 自定义域名：<https://moires.guoyingwei.top/>
-- 推送 `development` 会触发 GitHub Pages 的 `check → build → deploy`，Cloudflare Pages
-  也会构建同一个分支。
+同一个 `development` 分支每次推送后，会由两套互不依赖的平台各自独立构建并托管同一份笔记内容（一主一备）：
+
+1. **主力站点（Cloudflare Pages，日常访问与分享用这个）**
+   - 主域名：<https://moires.guoyingwei.top/>
+   - 项目默认别名：<https://moire-development.pages.dev/>（Cloudflare Pages 项目 `moire-development`，与主域名指向同一份部署）
+2. **备用镜像（GitHub Pages，独立备份静态站）**
+   - 镜像地址：<https://guoyingwei6.github.io/moire/>（由本分支 GitHub Actions [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 执行 `check → build → deploy` 独立托管在 GitHub 服务器，与 Cloudflare 互不依赖；仓库 `github-pages` 环境已限制仅允许 `development` 分支部署，`main` 同步上游时不会覆盖此页面）
 
 ## 这个分支增加了什么
 
