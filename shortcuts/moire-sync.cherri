@@ -11,17 +11,33 @@
 
 comment('Moire: Sync 使用说明
 
-1. 切换同步文件夹（两种方式二选一）：
-   - 方式 A（默认）：保持下方 folder_name_override 为空，直接在下方「查找备忘录」动作的文件夹标签中选择目标文件夹（默认已绑定 Blog）。
-   - 方式 B：填写顶部 folder_name_override，或在 Moire: Config 字典中添加 folder 键（按文件夹名称精确匹配，优先级高于原生标签）。
+1. 内嵌配置区（完全独立，不再依赖 Moire: Config 子快捷指令）：
+   - 本地构建时若存在旧版 Moire: Config，构建脚本会自动将 GitHub Token、仓库、分支、API 代理与 Bot 信息迁入下方顶部变量；随时可直接在此修改或更换密钥。
 
-2. 草稿规则：
+2. 切换同步文件夹（两种方式二选一）：
+   - 方式 A（默认）：保持下方 folder_name_override 为空，直接在下方「查找备忘录」动作的文件夹标签中选择目标文件夹（默认已绑定 Blog）。
+   - 方式 B：填写顶部 folder_name_override（按文件夹名称精确匹配，优先级高于原生标签）。
+
+3. 草稿规则：
    - 标题以 _ 开头的笔记视为草稿，同步时会跳过；若此前已发布后改为 _ 开头，会自动从远端移除，去掉 _ 后重新发布。
 
-3. 静默模式开关：
-   - 顶部 notify_on_noop 默认为 false（无变更时不弹通知）；改为 true 后无变更也会弹出提示通知。
+4. 静默模式开关：
+   - 顶部 notify_on_noop 默认为 false（无变更时不弹通知）；改为 true 后无变更也会弹出提示通知。')
 
-4. 与旧版 Moire: Sync Notes to Github 并存，始终从 Moire: Config 读取配置（{ base_api, branch, auth, bot, folder? }）。')
+comment('MOIRE_PATCH_CFG:token')
+@github_token = ""
+comment('MOIRE_PATCH_CFG:owner')
+@github_owner = ""
+comment('MOIRE_PATCH_CFG:repo')
+@github_repo = ""
+comment('MOIRE_PATCH_CFG:branch')
+@github_branch = "development"
+comment('MOIRE_PATCH_CFG:proxy')
+@api_proxy = "https://api.github.com"
+comment('MOIRE_PATCH_CFG:bot_name')
+@bot_name = "github-actions[bot]"
+comment('MOIRE_PATCH_CFG:bot_email')
+@bot_email = "41898282+github-actions[bot]@users.noreply.github.com"
 
 @folder_name_override = ""
 @notify_on_noop = false
@@ -30,58 +46,74 @@ comment('Moire: Sync 使用说明
 @lb = '{'
 @rb = '}'
 
-@emptyInput = nothing()
-@rawConfig = run("Moire: Config", @emptyInput)
-@config = getDictionary(@rawConfig)
+@token = trimWhitespace(@github_token)
+@owner = trimWhitespace(@github_owner)
+@repo = trimWhitespace(@github_repo)
+@branch = trimWhitespace(@github_branch)
+@apiProxyTrim = trimWhitespace(@api_proxy)
+@apiProxyClean = replaceText('/+$', "", @apiProxyTrim, false, true)
+@botName = trimWhitespace(@bot_name)
+@botEmail = trimWhitespace(@bot_email)
 
-@rawBaseApi = "{@config['base_api']}"
-@repoApiNoSuffix = replaceText('/contents/src/memos/?$', "", @rawBaseApi, false, true)
-@repoApiTrim = trimWhitespace(@repoApiNoSuffix)
-@repoApi = replaceText('/+$', "", @repoApiTrim, false, true)
-@branchRaw = "{@config['branch']}"
-@branch = trimWhitespace(@branchRaw)
-@authRaw = "{@config['auth']}"
-@auth = trimWhitespace(@authRaw)
-@botDict = getDictionary(@config['bot'])
-@botNameRaw = "{@botDict['name']}"
-@botName = trimWhitespace(@botNameRaw)
-@botEmailRaw = "{@botDict['email']}"
-@botEmail = trimWhitespace(@botEmailRaw)
-@cfgFolderRaw = "{@config['folder']}"
-@cfgFolder = trimWhitespace(@cfgFolderRaw)
-
-@repoApiLen = count(@repoApi, "Characters")
-if @repoApiLen == 0 {
-    alert("配置缺失：无法从 Moire: Config 的 base_api 推导 repo_api。", "Moire: Sync")
+@tokenLen = count(@token, "Characters")
+if @tokenLen == 0 {
+    alert("配置缺失：请在顶部 github_token 填写 GitHub Personal Access Token。", "Moire: Sync")
+    stop()
+}
+@ownerLen = count(@owner, "Characters")
+if @ownerLen == 0 {
+    alert("配置缺失：请在顶部 github_owner 填写 GitHub 用户名或组织名。", "Moire: Sync")
+    stop()
+}
+@repoLen = count(@repo, "Characters")
+if @repoLen == 0 {
+    alert("配置缺失：请在顶部 github_repo 填写仓库名。", "Moire: Sync")
     stop()
 }
 @branchLen = count(@branch, "Characters")
 if @branchLen == 0 {
-    alert("配置缺失：Moire: Config 缺少 branch。", "Moire: Sync")
+    alert("配置缺失：请在顶部 github_branch 填写目标分支名。", "Moire: Sync")
     stop()
 }
-@authLen = count(@auth, "Characters")
-if @authLen == 0 {
-    alert("配置缺失：Moire: Config 缺少 auth。", "Moire: Sync")
+@apiProxyLen = count(@apiProxyClean, "Characters")
+if @apiProxyLen == 0 {
+    alert("配置缺失：请在顶部 api_proxy 填写 GitHub API 地址（默认 https://api.github.com）。", "Moire: Sync")
+    stop()
+}
+@apiProxyValid = matchText('^https://[^/?#\s]+(?:/[^?#\s]*)?$', @apiProxyClean, false)
+if !@apiProxyValid {
+    alert("配置无效：api_proxy 必须是无查询参数/锚点的 https:// 地址。", "Moire: Sync")
+    stop()
+}
+@branchInvalid = matchText('(?:[?#\s]|\.\.)', @branch, false)
+if @branchInvalid {
+    alert("配置无效：github_branch 不能包含 ?、#、空白字符或 ..。", "Moire: Sync")
     stop()
 }
 @botNameLen = count(@botName, "Characters")
 if @botNameLen == 0 {
-    alert("配置缺失：Moire: Config 的 bot.name 不能为空。", "Moire: Sync")
+    alert("配置缺失：请在顶部 bot_name 填写提交者名称。", "Moire: Sync")
     stop()
 }
 @botEmailLen = count(@botEmail, "Characters")
 if @botEmailLen == 0 {
-    alert("配置缺失：Moire: Config 的 bot.email 不能为空。", "Moire: Sync")
+    alert("配置缺失：请在顶部 bot_email 填写提交者邮箱。", "Moire: Sync")
     stop()
 }
 
-@overrideFolder = trimWhitespace(@folder_name_override)
-@effectiveFolder = @cfgFolder
-@overrideLen = count(@overrideFolder, "Characters")
-if @overrideLen > 0 {
-    @effectiveFolder = @overrideFolder
+@ownerEnc = urlEncode(@owner)
+@repoEnc = urlEncode(@repo)
+@repoApi = "{@apiProxyClean}/repos/{@ownerEnc}/{@repoEnc}"
+@tokenStripped = replaceText('^(?:bearer\s+)+', "", @token, false, true)
+@tokenBare = trimWhitespace(@tokenStripped)
+@tokenBareLen = count(@tokenBare, "Characters")
+if @tokenBareLen == 0 {
+    alert("配置无效：github_token 剥离 Bearer 前缀后为空。", "Moire: Sync")
+    stop()
 }
+@auth = "Bearer {@tokenBare}"
+
+@effectiveFolder = trimWhitespace(@folder_name_override)
 
 @effectiveFolderLen = count(@effectiveFolder, "Characters")
 if @effectiveFolderLen == 0 {

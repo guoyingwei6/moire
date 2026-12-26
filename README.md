@@ -44,11 +44,12 @@
 
 ### `Moire: Sync` 快捷指令（`shortcuts/`）
 
-`shortcuts/` 下新增基于 Cherri（v3.0.0）编译的新版 `Moire: Sync` 快捷指令源码与构建脚本，用于替代旧版 `v1.0.0` 同步逻辑（与旧版 `Moire: Sync Notes to Github` 并存，始终直接读取既有 `Moire: Config` 配置，不接受外部输入覆盖，也不改动旧快捷指令）。
+`shortcuts/` 下新增基于 Cherri（v3.0.0）编译的新版 `Moire: Sync` 快捷指令源码与构建脚本，用于替代旧版 `v1.0.0` 同步逻辑（完全独立自包含，不再依赖旧版 `Moire: Config` 子快捷指令，也不改动旧快捷指令）。
 
 主要特性：
 
-- **双方式指定文件夹**：默认使用原生「查找备忘录」文件夹标签（`Blog`），也可通过顶部 `@folder_name_override` 或 `Moire: Config` 中的 `folder` 字段按名称匹配切换文件夹。
+- **配置与密钥直接内嵌**：公开源码顶部中敏感项（Token、仓库所有者与仓库名）保留空占位符，分支/API 地址/Bot 信息提供默认值；若本机存在旧版 `Moire: Config`（需包含完整的 7 项字段）与 `Moire: Sync Notes to Github`（且仅含单条 `Folder == "Blog"` 过滤条件），本地构建时会自动只读提取并迁移到 gitignored 的 `shortcuts/dist/Moire-Sync.shortcut`（权限 `0600`，签名后自动清理明文中间产物）。
+- **双方式指定文件夹**：默认使用原生「查找备忘录」文件夹标签（`Blog`），也可直接修改顶部 `@folder_name_override` 按名称匹配切换文件夹。
 - **草稿前缀排除**：标题以 `_` 开头的笔记视为草稿，不会发布；若此前已发布后改名为 `_` 开头，会自动从远端删除，去掉 `_` 后重新发布。
 - **镜像删除与孤儿图片清理**：在源文件夹中直接删除或移出文件夹的笔记会同步从 `src/memos/` 删除，并清理不再被引用的孤儿图片；同时保留对 `[DEL]` 标记的兼容。
 - **离线 WebKit DOM 转 GFM Markdown**：在快捷指令内离线解析备忘录 HTML，支持围栏代码块（保留 `#` 注释与缩进）、行内代码、H2–H4 标题、加粗/斜体/删除线（处理首尾空白）、嵌套列表与待办清单、引用块、管道表格（不输出原始 `<br>`），并过滤 `file:///` 抠图等伪链接残留。
@@ -62,7 +63,7 @@
 pnpm run shortcut:build
 ```
 
-该命令通过 Cherri v3.0.0 编译并使用 `/usr/bin/shortcuts sign` 签名，输出已加入 `.gitignore` 的 `shortcuts/dist/Moire-Sync.shortcut`。若本机存在旧版 `Moire: Sync Notes to Github` 且其过滤条件指向 `Blog` 文件夹，构建脚本会只读继承该本地文件夹绑定写入 `shortcuts/dist/Moire-Sync.shortcut`（不进入版本库）。
+该命令通过 Cherri v3.0.0 编译并使用 `/usr/bin/shortcuts sign`（默认 `--mode people-who-know-me`）签名，输出已加入 `.gitignore` 的 `shortcuts/dist/Moire-Sync.shortcut`。如需生成不含任何本地配置与文件夹绑定的纯净模板包，可运行 `MOIRE_SKIP_LOCAL_CONFIG=1 pnpm run shortcut:build`（或 `MOIRE_SKIP_LOCAL_CONFIG=1 npm run shortcut:build`）；构建脚本强制禁止在未设置 `MOIRE_SKIP_LOCAL_CONFIG=1` 时使用 `MOIRE_SIGN_MODE=anyone`，以防止误将个人配置或文件夹绑定上传至公共签名队列。
 
 待真机确认项：iOS/macOS 真机导入、大体积笔记 Data URL、404 Manifest 返回行为、附件顺序与 GIF 动画保留仍待真机实测确认。
 

@@ -69,6 +69,8 @@ const NOTE_PROP_SPECS = {
 	}
 };
 
+const CFG_PATCH_KEYS = ['token', 'owner', 'repo', 'branch', 'proxy', 'bot_name', 'bot_email'];
+
 const DISALLOWED_V27_ACTIONS = new Set([
 	'is.workflow.actions.additemtolist',
 	'is.workflow.actions.prependitemtolist',
@@ -77,9 +79,9 @@ const DISALLOWED_V27_ACTIONS = new Set([
 	'is.workflow.actions.getcurrentvpn'
 ]);
 
-function readLocalLegacyBinding() {
-	if (!fs.existsSync(shortcutsDbPath)) {
-		return null;
+function readLocalLegacyData() {
+	if (process.env.MOIRE_SKIP_LOCAL_CONFIG === '1' || !fs.existsSync(shortcutsDbPath)) {
+		return { binding: null, config: null };
 	}
 
 	const pyScript = `
@@ -87,37 +89,127 @@ import json, plistlib, sqlite3, sys
 db_path = sys.argv[1]
 con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 cur = con.cursor()
+
+binding = None
 cur.execute("SELECT Z_PK, ZMINIMUMCLIENTVERSION FROM ZSHORTCUT WHERE ZNAME = ?", ("Moire: Sync Notes to Github",))
 row = cur.fetchone()
-if not row:
-    print(json.dumps({"found": False}))
-    sys.exit(0)
-pk, min_ver = row
-cur.execute("SELECT ZDATA FROM ZSHORTCUTACTIONS WHERE ZSHORTCUT = ?", (pk,))
-arow = cur.fetchone()
-filter_obj = None
-descriptor = None
-if arow and arow[0]:
-    actions = plistlib.loads(arow[0])
-    for act in actions:
-        if act.get("WFWorkflowActionIdentifier") == "is.workflow.actions.filter.notes":
+if row:
+    pk, min_ver = row
+    cur.execute("SELECT ZDATA FROM ZSHORTCUTACTIONS WHERE ZSHORTCUT = ?", (pk,))
+    arow = cur.fetchone()
+    filter_obj = None
+    descriptor = None
+    if arow and arow[0]:
+        actions = plistlib.loads(arow[0])
+        for act in actions:
+            if act.get("WFWorkflowActionIdentifier") == "is.workflow.actions.filter.notes":
+                params = act.get("WFWorkflowActionParameters", {})
+                filter_obj = params.get("WFContentItemFilter")
+                descriptor = params.get("AppIntentDescriptor")
+                break
+    binding = {
+        "minClientVersion": min_ver,
+        "filter": filter_obj,
+        "descriptor": descriptor
+    }
+
+def extract_literal_text(val):
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict):
+        v = val.get("Value")
+        if isinstance(v, dict) and not v.get("attachmentsByRange") and isinstance(v.get("string"), str):
+            return v.get("string")
+    return None
+
+def extract_literal_dict(val):
+    out = {}
+    items = val.get("Value", {}).get("WFDictionaryFieldValueItems", []) if isinstance(val, dict) else []
+    for item in items:
+        k = extract_literal_text(item.get("WFKey"))
+        v = extract_literal_text(item.get("WFValue"))
+        if k is not None and v is not None:
+            out[k] = v
+    return out
+
+def input_matches_uuid(params, expected_uuid):
+    if not expected_uuid:
+        return False
+    wf_input = params.get("WFInput")
+    if not isinstance(wf_input, dict):
+        return False
+    val = wf_input.get("Value")
+    return isinstance(val, dict) and val.get("OutputUUID") == expected_uuid
+
+config = None
+has_legacy_config = False
+cur.execute("SELECT Z_PK FROM ZSHORTCUT WHERE ZNAME = ?", ("Moire: Config",))
+crow = cur.fetchone()
+if crow:
+    has_legacy_config = True
+    cur.execute("SELECT ZDATA FROM ZSHORTCUTACTIONS WHERE ZSHORTCUT = ?", (crow[0],))
+    carow = cur.fetchone()
+    if carow and carow[0]:
+        actions = plistlib.loads(carow[0])
+        cfg = {}
+        last_text = None
+        last_text_uuid = None
+        last_dict = None
+        last_dict_uuid = None
+        for act in actions:
+            ident = act.get("WFWorkflowActionIdentifier")
             params = act.get("WFWorkflowActionParameters", {})
-            filter_obj = params.get("WFContentItemFilter")
-            descriptor = params.get("AppIntentDescriptor")
-            break
-print(json.dumps({
-    "found": True,
-    "minClientVersion": min_ver,
-    "filter": filter_obj,
-    "descriptor": descriptor
-}, ensure_ascii=False))
+            if ident == "is.workflow.actions.gettext":
+                last_text = extract_literal_text(params.get("WFTextActionText"))
+                last_text_uuid = params.get("UUID")
+                last_dict = None
+                last_dict_uuid = None
+            elif ident == "is.workflow.actions.dictionary":
+                last_dict = extract_literal_dict(params.get("WFItems"))
+                last_dict_uuid = params.get("UUID")
+                last_text = None
+                last_text_uuid = None
+            elif ident in ("is.workflow.actions.appendvariable", "is.workflow.actions.setvariable"):
+                vname = params.get("WFVariableName")
+                if vname in ("token", "owner", "repo", "proxy", "branch") and isinstance(last_text, str) and input_matches_uuid(params, last_text_uuid):
+                    stripped = last_text.strip()
+                    if stripped:
+                        cfg[vname] = stripped
+                elif vname == "Bot" and isinstance(last_dict, dict) and input_matches_uuid(params, last_dict_uuid):
+                    if last_dict.get("name", "").strip():
+                        cfg["bot_name"] = last_dict["name"].strip()
+                    if last_dict.get("email", "").strip():
+                        cfg["bot_email"] = last_dict["email"].strip()
+                last_text = None
+                last_text_uuid = None
+                last_dict = None
+                last_dict_uuid = None
+            else:
+                last_text = None
+                last_text_uuid = None
+                last_dict = None
+                last_dict_uuid = None
+        config = cfg
+
+print(json.dumps({"binding": binding, "hasLegacyConfig": has_legacy_config, "config": config}, ensure_ascii=False))
 `;
 
-	const out = execFileSync('python3', ['-c', pyScript, shortcutsDbPath], {
-		encoding: 'utf8'
-	});
-	const parsed = JSON.parse(out);
-	return parsed.found ? parsed : null;
+	let rawOut;
+	try {
+		rawOut = execFileSync('python3', ['-c', pyScript, shortcutsDbPath], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+	} catch (err) {
+		throw new Error(
+			`Failed to read local Shortcuts data (exit=${err?.status ?? 'unknown'}). No secret values were printed.`
+		);
+	}
+	try {
+		return JSON.parse(rawOut);
+	} catch {
+		throw new Error('Failed to parse local Shortcuts configuration payload.');
+	}
 }
 
 function makePropAggrandizement(propertyName, propertyIdentifier) {
@@ -223,7 +315,7 @@ function validateActions(actions) {
 	}
 }
 
-function patchWorkflow(workflow, legacyBinding) {
+function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 	const actions = workflow.WFWorkflowActions;
 	if (!Array.isArray(actions)) {
 		throw new Error('Generated workflow is missing WFWorkflowActions.');
@@ -240,6 +332,8 @@ function patchWorkflow(workflow, legacyBinding) {
 	let primaryFilterPatched = 0;
 	let overrideFilterPatched = 0;
 	const propsPatched = new Map();
+	const cfgPatched = new Map();
+	const injectedCfgKeys = [];
 	const removeIndices = new Set();
 
 	for (let i = 0; i < actions.length; i++) {
@@ -248,7 +342,24 @@ function patchWorkflow(workflow, legacyBinding) {
 		const text = action.WFWorkflowActionParameters?.WFCommentActionText;
 		if (typeof text !== 'string') continue;
 
-		if (text === 'MOIRE_PATCH_PRIMARY_FILTER_NOTES') {
+		if (text.startsWith('MOIRE_PATCH_CFG:')) {
+			const key = text.slice('MOIRE_PATCH_CFG:'.length);
+			if (!CFG_PATCH_KEYS.includes(key)) {
+				throw new Error(`Unknown config patch marker: ${text}`);
+			}
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.gettext') {
+				throw new Error(`Expected gettext after ${text} at index ${i}.`);
+			}
+			const val = legacyConfig?.[key];
+			if (typeof val === 'string' && val.length > 0) {
+				target.WFWorkflowActionParameters ||= {};
+				target.WFWorkflowActionParameters.WFTextActionText = val;
+				injectedCfgKeys.push(key);
+			}
+			cfgPatched.set(key, (cfgPatched.get(key) || 0) + 1);
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_PRIMARY_FILTER_NOTES') {
 			const target = actions[i + 1];
 			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.filter.notes') {
 				throw new Error(`Expected filter.notes after ${text} at index ${i}.`);
@@ -330,6 +441,11 @@ function patchWorkflow(workflow, legacyBinding) {
 			throw new Error(`Expected 1 patch for note property "${propId}", got ${propsPatched.get(propId) || 0}.`);
 		}
 	}
+	for (const key of CFG_PATCH_KEYS) {
+		if (cfgPatched.get(key) !== 1) {
+			throw new Error(`Expected 1 config patch marker for "${key}", got ${cfgPatched.get(key) || 0}.`);
+		}
+	}
 
 	workflow.WFWorkflowActions = actions.filter((_, idx) => !removeIndices.has(idx));
 
@@ -342,7 +458,9 @@ function patchWorkflow(workflow, legacyBinding) {
 	validateActions(workflow.WFWorkflowActions);
 
 	return {
-		usedLocalFilter: Boolean(normalizedLegacyFilter)
+		usedLocalFilter: Boolean(normalizedLegacyFilter),
+		injectedToken: injectedCfgKeys.includes('token'),
+		injectedCfgKeys
 	};
 }
 
@@ -352,7 +470,8 @@ function main() {
 			`Invalid MOIRE_SIGN_MODE "${signMode}". Allowed: people-who-know-me, anyone.`
 		);
 	}
-	fs.mkdirSync(distDir, { recursive: true });
+	fs.mkdirSync(distDir, { recursive: true, mode: 0o700 });
+	fs.chmodSync(distDir, 0o700);
 
 	const noteToMdSrc = fs.readFileSync(path.join(jsDir, 'note-to-markdown.js'), 'utf8');
 	const gitPlannerSrc = fs.readFileSync(path.join(jsDir, 'git-tree-planner.js'), 'utf8');
@@ -369,14 +488,14 @@ function main() {
 		.replaceAll('__GIT_PLANNER_B64__', gitPlannerB64);
 
 	const tmpDir = fs.mkdtempSync(path.join(distDir, 'build-tmp-'));
-	fs.chmodSync(tmpDir, 0o755);
+	fs.chmodSync(tmpDir, 0o700);
 	try {
 		const tmpGeneratedCherri = path.join(tmpDir, 'moire-sync.generated.cherri');
 		const tmpJsonPath = path.join(tmpDir, 'Moire-Sync.unsigned.json');
 		const tmpUnsignedPath = path.join(tmpDir, 'Moire-Sync.unsigned.shortcut');
 		const tmpSignedPath = path.join(tmpDir, 'Moire-Sync.shortcut');
 
-		fs.writeFileSync(tmpGeneratedCherri, generatedCherri, 'utf8');
+		fs.writeFileSync(tmpGeneratedCherri, generatedCherri, { encoding: 'utf8', mode: 0o600 });
 
 		execFileSync(
 			cherriBin,
@@ -397,13 +516,30 @@ function main() {
 		});
 
 		const workflow = JSON.parse(fs.readFileSync(tmpJsonPath, 'utf8'));
-		const legacyBinding = readLocalLegacyBinding();
-		const patchInfo = patchWorkflow(workflow, legacyBinding);
+		const { binding: legacyBinding, hasLegacyConfig, config: legacyConfig } = readLocalLegacyData();
+		if (hasLegacyConfig) {
+			const missingKeys = CFG_PATCH_KEYS.filter(
+				(k) => typeof legacyConfig?.[k] !== 'string' || legacyConfig[k].length === 0
+			);
+			if (missingKeys.length > 0) {
+				throw new Error(
+					`Incomplete local Moire: Config migration; missing keys: ${missingKeys.join(', ')}. Aborting.`
+				);
+			}
+		}
+		if (signMode === 'anyone' && (hasLegacyConfig || legacyBinding?.filter)) {
+			throw new Error(
+				'Refusing to sign with MOIRE_SIGN_MODE=anyone while local config or folder binding is enabled. Set MOIRE_SKIP_LOCAL_CONFIG=1 for public sharing builds.'
+			);
+		}
+		const patchInfo = patchWorkflow(workflow, legacyBinding, legacyConfig);
 
-		fs.writeFileSync(tmpJsonPath, JSON.stringify(workflow, null, 2), 'utf8');
+		fs.chmodSync(tmpJsonPath, 0o600);
+		fs.writeFileSync(tmpJsonPath, JSON.stringify(workflow, null, 2), { encoding: 'utf8', mode: 0o600 });
 		execFileSync(plutilBin, ['-convert', 'binary1', '-o', tmpUnsignedPath, tmpJsonPath], {
 			stdio: 'inherit'
 		});
+		fs.chmodSync(tmpUnsignedPath, 0o600);
 
 		execFileSync(plutilBin, ['-lint', tmpUnsignedPath], { stdio: 'inherit' });
 		execFileSync(
@@ -411,23 +547,38 @@ function main() {
 			['sign', '--mode', signMode, '--input', tmpUnsignedPath, '--output', tmpSignedPath],
 			{ stdio: 'inherit' }
 		);
+		fs.chmodSync(tmpSignedPath, 0o600);
 
 		const header = fs.readFileSync(tmpSignedPath).subarray(0, 4).toString('ascii');
 		if (header !== 'AEA1') {
 			throw new Error(`Signed shortcut header mismatch: expected AEA1, got ${JSON.stringify(header)}`);
 		}
 
-		fs.copyFileSync(tmpGeneratedCherri, generatedCherriPath);
-		fs.renameSync(tmpUnsignedPath, unsignedShortcutPath);
 		fs.renameSync(tmpSignedPath, signedShortcutPath);
+		fs.chmodSync(signedShortcutPath, 0o600);
+
+		if (patchInfo.injectedCfgKeys.length > 0) {
+			// Remove any plaintext intermediate files once a config-bearing signed package is ready.
+			fs.rmSync(unsignedShortcutPath, { force: true });
+			fs.rmSync(generatedCherriPath, { force: true });
+		} else {
+			fs.copyFileSync(tmpGeneratedCherri, generatedCherriPath);
+			fs.chmodSync(generatedCherriPath, 0o600);
+			fs.renameSync(tmpUnsignedPath, unsignedShortcutPath);
+			fs.chmodSync(unsignedShortcutPath, 0o600);
+		}
 
 		const bindingSummary = patchInfo.usedLocalFilter
 			? 'local Blog folder binding copied (read-only)'
 			: legacyBinding?.filter
 				? 'generic Blog folder filter fallback (legacy filter did not match single Folder=="Blog")'
 				: 'generic Blog folder filter fallback (no UUID)';
+		const configSummary =
+			patchInfo.injectedCfgKeys.length > 0
+				? `local Moire: Config migrated (${patchInfo.injectedCfgKeys.join(', ')})`
+				: 'no local config injected (placeholders retained)';
 		console.log(
-			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, ${bindingSummary}, header=${header}).`
+			`Built ${path.relative(process.cwd(), signedShortcutPath)} (${workflow.WFWorkflowActions.length} actions, minClientVersion=${workflow.WFWorkflowMinimumClientVersion}, signMode=${signMode}, ${configSummary}, ${bindingSummary}, header=${header}).`
 		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
