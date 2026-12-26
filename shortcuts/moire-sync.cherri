@@ -357,8 +357,10 @@ for todo in @todoNotes {
 @deviceB64 = ""
 @processedB64 = base64Encode(@processedLines, "None")
 @uploadedImgsB64 = base64Encode(@uploadedImgLines, "None")
+@botNameB64 = base64Encode(@botName, "None")
+@botEmailB64 = base64Encode(@botEmail, "None")
 
-@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_tree{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}deviceB64{@dq}:{@dq}{@deviceB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedImgsB64{@dq}:{@dq}{@uploadedImgsB64}{@dq}{@rb}"
+@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_tree{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}headCommitSha{@dq}:{@dq}{@headCommitSha}{@dq},{@dq}botNameB64{@dq}:{@dq}{@botNameB64}{@dq},{@dq}botEmailB64{@dq}:{@dq}{@botEmailB64}{@dq},{@dq}deviceB64{@dq}:{@dq}{@deviceB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedImgsB64{@dq}:{@dq}{@uploadedImgsB64}{@dq}{@rb}"
 @buildPayloadB64 = base64Encode(@buildPayload, "None")
 @buildHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@buildPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__GIT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
 @buildHtmlB64 = base64Encode(@buildHtml, "None")
@@ -409,23 +411,14 @@ if @newTreeSha == @baseTreeSha {
     stop()
 }
 
-@commitMessage = "{@buildRes['commitMessage']}"
-@newCommitResp = jsonRequest("{@repoApi}/git/commits", "POST", {
-    "message": "{@commitMessage}",
-    "tree": "{@newTreeSha}",
-    "parents": ["{@headCommitSha}"],
-    "author": {
-        "name": "{@botName}",
-        "email": "{@botEmail}"
-    },
-    "committer": {
-        "name": "{@botName}",
-        "email": "{@botEmail}"
-    }
-}, {
+@commitTemplateJson = "{@buildRes['commitTemplateJson']}"
+@commitPayloadJson = replaceText("__MOIRE_NEW_TREE_SHA__", @newTreeSha, @commitTemplateJson, true, false)
+@commitFile = setName(@commitPayloadJson, "commit.json", true)
+@newCommitResp = fileRequest("{@repoApi}/git/commits", "POST", @commitFile, {
     "Authorization": "{@auth}",
     "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28"
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
 })
 @newCommitDict = getDictionary(@newCommitResp)
 @newCommitSha = "{@newCommitDict['sha']}"

@@ -868,6 +868,24 @@
     var summary = summaryParts.join('，');
     var commitMessage = 'sync(notes): ' + summary;
 
+    var headCommitSha = typeof input.headCommitSha === 'string' ? input.headCommitSha.trim() : '';
+    if (!headCommitSha || !/^[0-9a-f]{40}$/i.test(headCommitSha)) {
+      throw new Error('Invalid or missing headCommitSha for commit payload.');
+    }
+    var botName = input.botNameB64 ? base64ToUtf8(input.botNameB64).trim() : '';
+    var botEmail = input.botEmailB64 ? base64ToUtf8(input.botEmailB64).trim() : '';
+    if (!botName || !botEmail) {
+      throw new Error('Missing botName or botEmail for commit payload.');
+    }
+
+    var commitTemplateJson = JSON.stringify({
+      message: commitMessage,
+      tree: '__MOIRE_NEW_TREE_SHA__',
+      parents: [headCommitSha],
+      author: { name: botName, email: botEmail },
+      committer: { name: botName, email: botEmail }
+    });
+
     return {
       ok: true,
       okFlag: '1',
@@ -875,6 +893,7 @@
       hasChangesFlag: '1',
       summary: summary,
       commitMessage: commitMessage,
+      commitTemplateJson: commitTemplateJson,
       treePayloadJson: JSON.stringify({
         base_tree: baseTreeSha,
         tree: treeEntries
