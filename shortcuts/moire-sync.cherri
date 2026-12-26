@@ -235,6 +235,7 @@ for todo in @todoNotes {
     @modifiedLocalIso = "{@todoDict['modifiedLocalIso']}"
 
     @noteObj = getListItem(@notesList, @todoIdx)
+    comment('MOIRE_PATCH_MAKE_HTML')
     @noteHtml = makeHTML(@noteObj, true)
     @noteHtmlText = "{@noteHtml}"
     @noteHtmlB64 = base64Encode(@noteHtmlText, "None")
@@ -266,8 +267,17 @@ for todo in @todoNotes {
         @mdImgToken = "MOIRE_IMG"
     }
 
+    comment('MOIRE_PATCH_RICHTEXT_IMAGES')
     @noteImages = getImages(@noteObj)
     @actualImgCount = count(@noteImages, "Items")
+    if @actualImgCount == 0 {
+        if @mdImgCount > 0 {
+            comment('MOIRE_PATCH_NOTE_ATTACHMENTS')
+            @noteAttachmentImages = getImages(@noteObj)
+            @noteImages = @noteAttachmentImages
+            @actualImgCount = count(@noteImages, "Items")
+        }
+    }
     if @mdImgCount != @actualImgCount {
         alert("图片数量不一致（{@relPath}）：正文占位符 {@mdImgCount} 张，附件提取 {@actualImgCount} 张，已中止以避免图片错位。", "Moire: Sync")
         stop()

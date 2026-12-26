@@ -283,6 +283,16 @@ function validateActions(actions) {
 			);
 		}
 
+		if (
+			(ident === 'is.workflow.actions.gethtmlfromrichtext' ||
+				ident === 'is.workflow.actions.detect.images') &&
+			params.WFInput?.WFSerializationType !== 'WFTextTokenAttachment'
+		) {
+			throw new Error(
+				`Action ${ident} at index ${i} must pass WFInput as WFTextTokenAttachment, got ${JSON.stringify(params.WFInput?.WFSerializationType)}.`
+			);
+		}
+
 		checkTokenRefs(params, i);
 
 		if (params.GroupingIdentifier && typeof params.WFControlFlowMode === 'number') {
@@ -331,6 +341,9 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 
 	let primaryFilterPatched = 0;
 	let overrideFilterPatched = 0;
+	let makeHtmlPatched = 0;
+	let richTextImagesPatched = 0;
+	let noteAttachmentsPatched = 0;
 	const propsPatched = new Map();
 	const cfgPatched = new Map();
 	const injectedCfgKeys = [];
@@ -382,6 +395,71 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 			p.WFContentItemLimitEnabled = false;
 			delete p.WFContentItemLimitNumber;
 			overrideFilterPatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_MAKE_HTML') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.gethtmlfromrichtext') {
+				throw new Error(`Expected gethtmlfromrichtext after ${text} at index ${i}.`);
+			}
+			const wfInput = target.WFWorkflowActionParameters?.WFInput;
+			const varName =
+				wfInput?.WFSerializationType === 'WFTextTokenAttachment'
+					? wfInput?.Value?.VariableName
+					: wfInput?.WFSerializationType === 'WFTextTokenString' && wfInput?.Value?.string === '\uFFFC'
+						? wfInput?.Value?.attachmentsByRange?.['{0, 1}']?.VariableName
+						: null;
+			if (varName !== 'noteObj') {
+				throw new Error(`Expected noteObj WFInput in gethtmlfromrichtext at index ${i + 1}, got ${JSON.stringify(wfInput)}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: 'noteObj',
+					Type: 'Variable'
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			makeHtmlPatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_RICHTEXT_IMAGES') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.detect.images') {
+				throw new Error(`Expected detect.images after ${text} at index ${i}.`);
+			}
+			if (target.WFWorkflowActionParameters?.WFInput?.Value?.VariableName !== 'noteObj') {
+				throw new Error(`Expected noteObj WFInput in detect.images at index ${i + 1}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: 'noteObj',
+					Type: 'Variable',
+					Aggrandizements: [
+						{
+							Type: 'WFCoercionVariableAggrandizement',
+							CoercionItemClass: 'WFRichTextContentItem'
+						}
+					]
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			richTextImagesPatched++;
+			removeIndices.add(i);
+		} else if (text === 'MOIRE_PATCH_NOTE_ATTACHMENTS') {
+			const target = actions[i + 1];
+			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.detect.images') {
+				throw new Error(`Expected detect.images after ${text} at index ${i}.`);
+			}
+			if (target.WFWorkflowActionParameters?.WFInput?.Value?.VariableName !== 'noteObj') {
+				throw new Error(`Expected noteObj WFInput in detect.images at index ${i + 1}.`);
+			}
+			target.WFWorkflowActionParameters.WFInput = {
+				Value: {
+					VariableName: 'noteObj',
+					Type: 'Variable',
+					Aggrandizements: [makePropAggrandizement('Attachments', 'attachments')]
+				},
+				WFSerializationType: 'WFTextTokenAttachment'
+			};
+			noteAttachmentsPatched++;
 			removeIndices.add(i);
 		} else if (text.startsWith('MOIRE_PATCH_NOTE_PROP:')) {
 			const propId = text.slice('MOIRE_PATCH_NOTE_PROP:'.length);
@@ -435,6 +513,15 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 	}
 	if (overrideFilterPatched !== 1) {
 		throw new Error(`Expected 1 override filter.notes patch, got ${overrideFilterPatched}.`);
+	}
+	if (makeHtmlPatched !== 1) {
+		throw new Error(`Expected 1 gethtmlfromrichtext patch, got ${makeHtmlPatched}.`);
+	}
+	if (richTextImagesPatched !== 1) {
+		throw new Error(`Expected 1 rich text detect.images patch, got ${richTextImagesPatched}.`);
+	}
+	if (noteAttachmentsPatched !== 1) {
+		throw new Error(`Expected 1 note attachments detect.images patch, got ${noteAttachmentsPatched}.`);
 	}
 	for (const propId of Object.keys(NOTE_PROP_SPECS)) {
 		if (propsPatched.get(propId) !== 1) {

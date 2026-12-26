@@ -392,6 +392,7 @@
     var unchangedManifest = {};
     var todoNotes = [];
     var collisionGroups = {};
+    var emptyBodyMd5 = md5('');
 
     var secondKeys = Object.keys(activeBySecond).sort();
     for (var sIdx = 0; sIdx < secondKeys.length; sIdx += 1) {
@@ -440,7 +441,15 @@
           }
         }
 
-        if (!needsReconcile && remoteMemoSet[fullPath] && prev && prevSeenModified === note.modifiedLocalIso && allImgsPresent) {
+        if (
+          !needsReconcile &&
+          remoteMemoSet[fullPath] &&
+          prev &&
+          prev.bodyMd5 &&
+          prev.bodyMd5 !== emptyBodyMd5 &&
+          prevSeenModified === note.modifiedLocalIso &&
+          allImgsPresent
+        ) {
           unchangedManifest[relPath] = prev;
         } else {
           todoNotes.push({

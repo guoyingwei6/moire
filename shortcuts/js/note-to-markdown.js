@@ -298,11 +298,29 @@
     return false;
   }
 
+  function isTransparentObject(el) {
+    return getTag(el) === 'OBJECT' && !isImageAttachment(el);
+  }
+
   function hasBlockChild(el) {
     var children = getChildList(el);
     for (var i = 0; i < children.length; i += 1) {
-      var tag = getTag(children[i]);
-      if (tag && BLOCK_TAGS[tag]) return true;
+      var child = children[i];
+      var tag = getTag(child);
+      if (!tag) continue;
+      if (BLOCK_TAGS[tag]) return true;
+      if (
+        isTransparentObject(child) ||
+        tag === 'SPAN' ||
+        tag === 'FONT' ||
+        tag === 'B' ||
+        tag === 'STRONG' ||
+        tag === 'I' ||
+        tag === 'EM' ||
+        tag === 'U'
+      ) {
+        if (hasBlockChild(child)) return true;
+      }
     }
     return false;
   }
@@ -411,6 +429,57 @@
     return '';
   }
 
+  function getUniformLeafStyle(el, sheet) {
+    var sawText = false;
+    var allSized = true;
+    var allBold = true;
+    var minSize = Infinity;
+    var maxSize = -Infinity;
+
+    function walk(node, inheritedStyle) {
+      if (!allSized) return;
+      if (node.nodeType === 3) {
+        var txt = (node.nodeValue || '').replace(/\u00a0/g, ' ');
+        if (txt.trim().length > 0) {
+          sawText = true;
+          if (typeof inheritedStyle.fontSize !== 'number') {
+            allSized = false;
+            return;
+          }
+          if (inheritedStyle.fontSize < minSize) minSize = inheritedStyle.fontSize;
+          if (inheritedStyle.fontSize > maxSize) maxSize = inheritedStyle.fontSize;
+          if (!inheritedStyle.bold) allBold = false;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      var tag = getTag(node);
+      if (SKIP_TAGS[tag] || tag === 'BR' || tag === 'PRE' || tag === 'CODE' || tag === 'TT' || tag === 'KBD' || tag === 'SAMP') {
+        return;
+      }
+      var nextStyle = mergeStyle({}, inheritedStyle);
+      var elStyle = getElementStyle(node, sheet);
+      mergeStyle(nextStyle, elStyle);
+      if (isMonoStyle(nextStyle)) return;
+      if (tag === 'B' || tag === 'STRONG') nextStyle.bold = true;
+      var kids = getChildList(node);
+      for (var i = 0; i < kids.length; i += 1) {
+        walk(kids[i], nextStyle);
+      }
+    }
+
+    var baseStyle = getElementStyle(el, sheet);
+    var rootTag = getTag(el);
+    if (rootTag === 'B' || rootTag === 'STRONG') baseStyle.bold = true;
+    var children = getChildList(el);
+    for (var i = 0; i < children.length; i += 1) {
+      walk(children[i], baseStyle);
+    }
+
+    if (!sawText || !allSized || maxSize - minSize > 1.0) return null;
+    return { fontSize: maxSize, bold: allBold };
+  }
+
   function detectBodyStyle(bodyEl, sheet) {
     var counts = Object.create(null);
     function scan(node) {
@@ -421,6 +490,10 @@
         var text = extractRawText(node).trim();
         if (text.length > 0) {
           var st = getElementStyle(node, sheet);
+          if (typeof st.fontSize !== 'number') {
+            var leafStyle = getUniformLeafStyle(node, sheet);
+            if (leafStyle) st = leafStyle;
+          }
           if (typeof st.fontSize === 'number') {
             var rounded = Math.round(st.fontSize * 2) / 2;
             var key = rounded + '|' + (st.bold ? '1' : '0');
@@ -479,6 +552,10 @@
         return mergeStyle(mergeStyle({}, st), childStyle);
       }
     }
+    var uniformLeaf = getUniformLeafStyle(el, sheet);
+    if (uniformLeaf) {
+      return mergeStyle(mergeStyle({}, st), uniformLeaf);
+    }
     return st;
   }
 
@@ -491,12 +568,12 @@
     if (typeof st.fontSize !== 'number') return 0;
     var sz = st.fontSize;
     if (sz >= 24 || (sz >= 19.5 && sz <= 21)) return 2;
-    if ((sz >= 15.5 && sz <= 18.5) || (sz >= 21.5 && sz <= 23.5)) {
+    if ((sz >= 15.5 && sz < 19.5) || (sz > 21 && sz < 24)) {
       if (!bodyStyle) return 3;
       if (sz > bodyStyle.fontSize + 0.5 || (st.bold && !bodyStyle.bold)) return 3;
       return 0;
     }
-    if (sz >= 14 && sz <= 15.4 && st.bold) {
+    if (sz >= 14 && sz < 15.5 && st.bold) {
       if (!bodyStyle) return 4;
       if (sz > bodyStyle.fontSize + 0.1) return 4;
       if (!bodyStyle.bold && bodyStyle.fontSize <= 14.5) return 4;
@@ -1094,7 +1171,7 @@
           return;
         }
 
-        if (tag === 'DIV' && hasBlockChild(el)) {
+        if ((tag === 'DIV' || tag === 'P' || isTransparentObject(el)) && (isTransparentObject(el) || hasBlockChild(el))) {
           flushInline();
           flushMono();
           var divBlocks = renderBlockSequence(getChildList(el));
@@ -1200,6 +1277,15 @@
             processBlock(node);
             continue;
           }
+          if (isTransparentObject(node)) {
+            flushInline();
+            flushMono();
+            var objBlocks = renderBlockSequence(getChildList(node));
+            for (var ob = 0; ob < objBlocks.length; ob += 1) {
+              blocks.push(objBlocks[ob]);
+            }
+            continue;
+          }
           if (isImageAttachment(node)) {
             flushInline();
             flushMono();
@@ -1241,8 +1327,7 @@
     var input = JSON.parse(base64ToUtf8(window.IN));
     var html = base64ToUtf8(input && input.htmlB64);
     if (!html.trim()) {
-      writeOutput({ ok: true, okFlag: '1', markdownB64: '', imgCount: 0, imgToken: 'MOIRE_IMG' });
-      return;
+      throw new Error('Empty HTML extracted from note');
     }
     var doc = new DOMParser().parseFromString(html, 'text/html');
     if (!doc || !doc.body) {
