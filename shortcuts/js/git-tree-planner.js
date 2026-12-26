@@ -434,7 +434,7 @@
         var allImgsPresent = Boolean(prev && Array.isArray(prev.images));
         if (allImgsPresent) {
           for (var pi = 0; pi < prev.images.length; pi += 1) {
-            if (!remoteImages[prev.images[pi]]) {
+            if (!remoteImages[prev.images[pi]] || prev.images[pi].indexOf(emptyBodyMd5 + '.') === 0) {
               allImgsPresent = false;
               break;
             }

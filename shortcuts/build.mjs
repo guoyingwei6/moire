@@ -66,6 +66,11 @@ const NOTE_PROP_SPECS = {
 		kind: 'date',
 		propertyName: 'Last Modified Date',
 		propertyIdentifier: 'modificationDate'
+	},
+	markdownBody: {
+		kind: 'text',
+		propertyName: 'Markdown Body',
+		propertyIdentifier: 'markdownStringContent'
 	}
 };
 
@@ -342,7 +347,6 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 	let primaryFilterPatched = 0;
 	let overrideFilterPatched = 0;
 	let makeHtmlPatched = 0;
-	let richTextImagesPatched = 0;
 	let noteAttachmentsPatched = 0;
 	const propsPatched = new Map();
 	const cfgPatched = new Map();
@@ -420,29 +424,6 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 			};
 			makeHtmlPatched++;
 			removeIndices.add(i);
-		} else if (text === 'MOIRE_PATCH_RICHTEXT_IMAGES') {
-			const target = actions[i + 1];
-			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.detect.images') {
-				throw new Error(`Expected detect.images after ${text} at index ${i}.`);
-			}
-			if (target.WFWorkflowActionParameters?.WFInput?.Value?.VariableName !== 'noteObj') {
-				throw new Error(`Expected noteObj WFInput in detect.images at index ${i + 1}.`);
-			}
-			target.WFWorkflowActionParameters.WFInput = {
-				Value: {
-					VariableName: 'noteObj',
-					Type: 'Variable',
-					Aggrandizements: [
-						{
-							Type: 'WFCoercionVariableAggrandizement',
-							CoercionItemClass: 'WFRichTextContentItem'
-						}
-					]
-				},
-				WFSerializationType: 'WFTextTokenAttachment'
-			};
-			richTextImagesPatched++;
-			removeIndices.add(i);
 		} else if (text === 'MOIRE_PATCH_NOTE_ATTACHMENTS') {
 			const target = actions[i + 1];
 			if (!target || target.WFWorkflowActionIdentifier !== 'is.workflow.actions.detect.images') {
@@ -476,8 +457,8 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 					target.WFWorkflowActionParameters?.WFTextActionText?.Value?.attachmentsByRange?.[
 						'{0, 1}'
 					];
-				if (!tokenRef || tokenRef.VariableName !== 'Repeat Item') {
-					throw new Error(`Expected Repeat Item token in gettext for ${propId} at index ${i + 1}.`);
+				if (!tokenRef || (tokenRef.VariableName !== 'Repeat Item' && tokenRef.VariableName !== 'noteObj')) {
+					throw new Error(`Expected Repeat Item or noteObj token in gettext for ${propId} at index ${i + 1}.`);
 				}
 				tokenRef.Aggrandizements = [
 					makePropAggrandizement(spec.propertyName, spec.propertyIdentifier)
@@ -517,9 +498,6 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 	if (makeHtmlPatched !== 1) {
 		throw new Error(`Expected 1 gethtmlfromrichtext patch, got ${makeHtmlPatched}.`);
 	}
-	if (richTextImagesPatched !== 1) {
-		throw new Error(`Expected 1 rich text detect.images patch, got ${richTextImagesPatched}.`);
-	}
 	if (noteAttachmentsPatched !== 1) {
 		throw new Error(`Expected 1 note attachments detect.images patch, got ${noteAttachmentsPatched}.`);
 	}
@@ -535,6 +513,15 @@ function patchWorkflow(workflow, legacyBinding, legacyConfig) {
 	}
 
 	workflow.WFWorkflowActions = actions.filter((_, idx) => !removeIndices.has(idx));
+
+	for (const act of workflow.WFWorkflowActions) {
+		if (
+			act.WFWorkflowActionIdentifier === 'is.workflow.actions.image.convert' &&
+			act.WFWorkflowActionParameters?.WFImageFormat === 'JPEG'
+		) {
+			delete act.WFWorkflowActionParameters.WFImageFormat;
+		}
+	}
 
 	const rawMinVer = legacyBinding?.minClientVersion;
 	const parsedMinVer = rawMinVer ? Number.parseInt(String(rawMinVer), 10) : 900;

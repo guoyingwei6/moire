@@ -239,10 +239,13 @@ for todo in @todoNotes {
     @noteHtml = makeHTML(@noteObj, true)
     @noteHtmlText = "{@noteHtml}"
     @noteHtmlB64 = base64Encode(@noteHtmlText, "None")
+    comment('MOIRE_PATCH_NOTE_PROP:markdownBody')
+    @noteNativeMd = "{@noteObj}"
+    @noteNativeMdB64 = base64Encode(@noteNativeMd, "None")
     @todoCreatedIsoB64 = base64Encode(@createdLocalIso, "None")
     @todoModifiedIsoB64 = base64Encode(@modifiedLocalIso, "None")
 
-    @mdPayload = "{@lb}{@dq}htmlB64{@dq}:{@dq}{@noteHtmlB64}{@dq},{@dq}nameB64{@dq}:{@dq}{@todoNameB64}{@dq},{@dq}createdIsoB64{@dq}:{@dq}{@todoCreatedIsoB64}{@dq},{@dq}modifiedIsoB64{@dq}:{@dq}{@todoModifiedIsoB64}{@dq}{@rb}"
+    @mdPayload = "{@lb}{@dq}htmlB64{@dq}:{@dq}{@noteHtmlB64}{@dq},{@dq}nativeMdB64{@dq}:{@dq}{@noteNativeMdB64}{@dq},{@dq}nameB64{@dq}:{@dq}{@todoNameB64}{@dq},{@dq}createdIsoB64{@dq}:{@dq}{@todoCreatedIsoB64}{@dq},{@dq}modifiedIsoB64{@dq}:{@dq}{@todoModifiedIsoB64}{@dq}{@rb}"
     @mdPayloadB64 = base64Encode(@mdPayload, "None")
     @mdHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@mdPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__NOTE_TO_MD_B64__'),c=>c.charCodeAt(0))))</script>"
     @mdHtmlB64 = base64Encode(@mdHtml, "None")
@@ -267,17 +270,9 @@ for todo in @todoNotes {
         @mdImgToken = "MOIRE_IMG"
     }
 
-    comment('MOIRE_PATCH_RICHTEXT_IMAGES')
+    comment('MOIRE_PATCH_NOTE_ATTACHMENTS')
     @noteImages = getImages(@noteObj)
     @actualImgCount = count(@noteImages, "Items")
-    if @actualImgCount == 0 {
-        if @mdImgCount > 0 {
-            comment('MOIRE_PATCH_NOTE_ATTACHMENTS')
-            @noteAttachmentImages = getImages(@noteObj)
-            @noteImages = @noteAttachmentImages
-            @actualImgCount = count(@noteImages, "Items")
-        }
-    }
     if @mdImgCount != @actualImgCount {
         alert("图片数量不一致（{@relPath}）：正文占位符 {@mdImgCount} 张，附件提取 {@actualImgCount} 张，已中止以避免图片错位。", "Moire: Sync")
         stop()
@@ -285,6 +280,11 @@ for todo in @todoNotes {
 
     @noteImgsCsv = ""
     for img in @noteImages {
+        @rawImgMd5 = hash(img, "MD5")
+        if @rawImgMd5 == "d41d8cd98f00b204e9800998ecf8427e" {
+            alert("读取图片原始数据为空（{@relPath}）：请先在备忘录打开该笔记等待 iCloud 原图加载完成后重试。", "Moire: Sync")
+            stop()
+        }
         @rawExt = getImageDetail(img, 'File Extension')
         @extLower = lowercase("{@rawExt}")
         @processedImg = img
@@ -313,6 +313,10 @@ for todo in @todoNotes {
         }
 
         @imgMd5 = hash(@processedImg, "MD5")
+        if @imgMd5 == "d41d8cd98f00b204e9800998ecf8427e" {
+            alert("图片转码后数据为空（{@relPath}，原始 MD5={@rawImgMd5}），已中止上传。", "Moire: Sync")
+            stop()
+        }
         @fileName = "{@imgMd5}.{@fileExt}"
         @lookupKey = "{@imgMd5}_{@fileExt}"
 

@@ -1,9 +1,9 @@
 (function () {
   'use strict';
 
-  var MONO_FONT_RE = /(Monospaced|Menlo|Courier|SF\s*Mono|SFNSMono|Monaco|Consolas|monospace)/i;
-  var BOLD_RE = /(\bbold(er)?\b|semibold|demibold|heavy|black|extrabold|\b[6-9]00\b)/i;
-  var FONT_BOLD_RE = /(bold|semibold|demibold|heavy|black|extrabold)/i;
+  var MONO_FONT_RE = /(mono|menlo|courier|consolas)/i;
+  var BOLD_RE = /(\bbold(er)?\b|semibold|demibold|heavy|black|extrabold|emphasized|\b[6-9]00\b)/i;
+  var FONT_BOLD_RE = /(bold|semibold|demibold|heavy|black|extrabold|emphasized)/i;
   var ITALIC_RE = /(\bitalic\b|\boblique\b)/i;
   var FONT_ITALIC_RE = /(italic|oblique)/i;
   var STRIKE_RE = /line-through/i;
@@ -272,6 +272,12 @@
     if (inlineStyle) {
       mergeStyle(style, parseDeclarations(inlineStyle));
     }
+    var faceAttr = getAttr(el, 'face').trim();
+    if (faceAttr && !style.fontFamily) {
+      style.fontFamily = faceAttr;
+      if (FONT_BOLD_RE.test(faceAttr) && style.bold === undefined) style.bold = true;
+      if (FONT_ITALIC_RE.test(faceAttr) && style.italic === undefined) style.italic = true;
+    }
     return style;
   }
 
@@ -363,13 +369,18 @@
     var sawContent = false;
     var sawMonoElement = false;
     var allMono = true;
+    var firstTextMono = null;
+    var nonMonoHasAscii = false;
     function check(node, inheritedMono) {
-      if (!allMono) return;
       if (node.nodeType === 3) {
-        var text = (node.nodeValue || '').replace(/\u00a0/g, ' ');
-        if (text.trim().length > 0) {
+        var text = (node.nodeValue || '').replace(/\u00a0/g, ' ').trim();
+        if (text.length > 0) {
           sawContent = true;
-          if (!inheritedMono) allMono = false;
+          if (firstTextMono === null) firstTextMono = inheritedMono;
+          if (!inheritedMono) {
+            allMono = false;
+            if (/[\x21-\x7E]/.test(text)) nonMonoHasAscii = true;
+          }
         }
         return;
       }
@@ -388,7 +399,10 @@
     for (var i = 0; i < children.length; i += 1) {
       check(children[i], false);
     }
-    return allMono && (sawContent || sawMonoElement);
+    return (
+      (allMono && (sawContent || sawMonoElement)) ||
+      (sawContent && sawMonoElement && firstTextMono === true && !nonMonoHasAscii)
+    );
   }
 
   function buildCodeFence(codeText, lang) {
@@ -753,11 +767,11 @@
     return trimmed;
   }
 
-  function createConverter(doc, rawHtml) {
+  function createConverter(doc, rawHtml, nativeMd) {
     var sheet = parseStylesheet(doc);
     var bodyStyle = detectBodyStyle(doc.body, sheet);
     var imgCount = 0;
-    var rawDocText = (doc.body.textContent || '') + '\n' + String(rawHtml || '');
+    var rawDocText = (doc.body.textContent || '') + '\n' + String(rawHtml || '') + '\n' + String(nativeMd || '');
     var imgToken = 'MOIRE_IMG';
     var tokenSuffix = 2;
     while (rawDocText.indexOf('{{' + imgToken + '_') !== -1) {
@@ -1319,6 +1333,196 @@
     return {
       markdown: markdown,
       imgCount: imgCount,
+      imgToken: imgToken,
+      renderTable: renderTable
+    };
+  }
+
+  function analyzeMarkdownStructure(md) {
+    var lines = String(md || '').split(/\r?\n/);
+    var inFence = false;
+    var fenceChar = '';
+    var fenceLen = 0;
+    var stats = { fences: 0, headings: 0, checklists: 0, quotes: 0, bold: 0 };
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i];
+      var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        var run = fm[1];
+        var ch = run.charAt(0);
+        if (!inFence) {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = run.length;
+        } else if (ch === fenceChar && run.length >= fenceLen && fm[2].trim() === '') {
+          inFence = false;
+          stats.fences += 1;
+        }
+        continue;
+      }
+      if (inFence) continue;
+      if (/^[ \t]{0,3}#{1,6}[ \t]+\S/.test(line)) stats.headings += 1;
+      if (/^[ \t]*[-*+][ \t]+\[[ xX]\]/.test(line)) stats.checklists += 1;
+      if (/^[ \t]*>[ \t]?\S/.test(line)) stats.quotes += 1;
+      var boldMatches = line.match(/\*{2,}[^*\n]+\*{2,}/g);
+      if (boldMatches) stats.bold += boldMatches.length;
+    }
+    return stats;
+  }
+
+  function normalizeForAnchor(str) {
+    return String(str || '')
+      .replace(/^[ \t]*#{1,6}[ \t]+/, '')
+      .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/, '')
+      .replace(/^[ \t]*>[ \t]?/, '')
+      .replace(/\+\+/g, '')
+      .replace(/[*_~`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractTablesWithAnchors(doc, renderTableFn) {
+    var results = [];
+    var topBlocks = getChildList(doc.body);
+    function findTablesIn(node, anchorText) {
+      if (!node || node.nodeType !== 1) return;
+      var tag = getTag(node);
+      if (tag === 'TABLE') {
+        var md = renderTableFn(node);
+        if (md) results.push({ md: md, anchor: anchorText });
+        return;
+      }
+      var kids = getChildList(node);
+      var localAnchor = anchorText;
+      for (var i = 0; i < kids.length; i += 1) {
+        var k = kids[i];
+        if (k.nodeType === 1) {
+          var kt = getTag(k);
+          if (kt === 'TABLE') {
+            var tableMd = renderTableFn(k);
+            if (tableMd) results.push({ md: tableMd, anchor: localAnchor });
+          } else {
+            findTablesIn(k, localAnchor);
+            var txt = extractRawText(k).trim();
+            if (txt && kt !== 'OBJECT' && !containsTable(k)) {
+              var parts = txt.split(/\n+/).filter(Boolean);
+              if (parts.length) localAnchor = normalizeForAnchor(parts[parts.length - 1]);
+            }
+          }
+        }
+      }
+    }
+    function containsTable(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (getTag(el) === 'TABLE') return true;
+      var kids = getChildList(el);
+      for (var i = 0; i < kids.length; i += 1) {
+        if (containsTable(kids[i])) return true;
+      }
+      return false;
+    }
+    var lastAnchor = '';
+    for (var i = 0; i < topBlocks.length; i += 1) {
+      var blk = topBlocks[i];
+      if (blk.nodeType !== 1) continue;
+      if (containsTable(blk)) {
+        findTablesIn(blk, lastAnchor);
+      } else {
+        var rawTxt = extractRawText(blk).trim();
+        if (rawTxt) {
+          var tParts = rawTxt.split(/\n+/).filter(Boolean);
+          if (tParts.length) lastAnchor = normalizeForAnchor(tParts[tParts.length - 1]);
+        }
+      }
+    }
+    return results;
+  }
+
+  function finalizeNativeMarkdown(nativeMd, doc, renderTableFn, imgToken) {
+    var lines = String(nativeMd || '').replace(/\r\n?/g, '\n').split('\n');
+    var outLines = [];
+    var inFence = false;
+    var fenceChar = '';
+    var fenceLen = 0;
+    var nativeImgCount = 0;
+
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i];
+      var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        var run = fm[1];
+        var ch = run.charAt(0);
+        if (!inFence) {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = run.length;
+        } else if (ch === fenceChar && run.length >= fenceLen && fm[2].trim() === '') {
+          inFence = false;
+        }
+        outLines.push(line);
+        continue;
+      }
+      if (inFence) {
+        outLines.push(line);
+        continue;
+      }
+      var cleaned = line.replace(/[ \t]+$/, '');
+      cleaned = cleaned.replace(/\+\+((?:[^+\n]|\+(?!\+))+)\+\+/g, '$1');
+      cleaned = cleaned.replace(/\*{4,}([^*\n]+)\*{4,}/g, '**$1**');
+      cleaned = cleaned.replace(/!\[[^\]]*\]\((?:Attachments\/|file:\/\/\/)[^)]+\)/gi, function () {
+        nativeImgCount += 1;
+        return '{{' + imgToken + '_' + nativeImgCount + '}}';
+      });
+      outLines.push(cleaned);
+    }
+
+    var tables = extractTablesWithAnchors(doc, renderTableFn);
+    if (tables.length > 0) {
+      var searchFrom = 0;
+      for (var t = 0; t < tables.length; t += 1) {
+        var tbl = tables[t];
+        var insertAt = -1;
+        if (tbl.anchor) {
+          var scanFence = false;
+          var scanChar = '';
+          var scanLen = 0;
+          for (var j = 0; j < outLines.length; j += 1) {
+            var curLine = outLines[j];
+            var sfm = curLine.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+            if (sfm) {
+              var srun = sfm[1];
+              var sch = srun.charAt(0);
+              if (!scanFence) {
+                scanFence = true;
+                scanChar = sch;
+                scanLen = srun.length;
+              } else if (sch === scanChar && srun.length >= scanLen && sfm[2].trim() === '') {
+                scanFence = false;
+              }
+              continue;
+            }
+            if (scanFence || j < searchFrom) continue;
+            var normLine = normalizeForAnchor(curLine);
+            if (normLine && (normLine === tbl.anchor || normLine.indexOf(tbl.anchor) !== -1 || tbl.anchor.indexOf(normLine) !== -1)) {
+              insertAt = j + 1;
+              searchFrom = j + 1;
+              break;
+            }
+          }
+        }
+        var tableLines = ['', tbl.md, ''];
+        if (insertAt !== -1) {
+          Array.prototype.splice.apply(outLines, [insertAt, 0].concat(tableLines));
+          searchFrom = insertAt + tableLines.length;
+        } else {
+          outLines = outLines.concat(tableLines);
+        }
+      }
+    }
+
+    return {
+      markdown: outLines.join('\n').trim(),
+      imgCount: nativeImgCount,
       imgToken: imgToken
     };
   }
@@ -1326,6 +1530,7 @@
   try {
     var input = JSON.parse(base64ToUtf8(window.IN));
     var html = base64ToUtf8(input && input.htmlB64);
+    var nativeMd = base64ToUtf8(input && input.nativeMdB64);
     if (!html.trim()) {
       throw new Error('Empty HTML extracted from note');
     }
@@ -1333,7 +1538,23 @@
     if (!doc || !doc.body) {
       throw new Error('Failed to parse note HTML document');
     }
-    var result = createConverter(doc, html);
+    var htmlResult = createConverter(doc, html, nativeMd);
+    var result = htmlResult;
+    if (nativeMd && nativeMd.trim().length > 0) {
+      var nativeStats = analyzeMarkdownStructure(nativeMd);
+      var htmlStats = analyzeMarkdownStructure(htmlResult.markdown);
+      var preferNative =
+        nativeStats.fences > htmlStats.fences ||
+        nativeStats.checklists > htmlStats.checklists ||
+        nativeStats.quotes > htmlStats.quotes ||
+        (nativeStats.headings > 0 && htmlStats.bold === 0 && nativeStats.bold > 0);
+      if (preferNative) {
+        var nativeResult = finalizeNativeMarkdown(nativeMd, doc, htmlResult.renderTable, htmlResult.imgToken);
+        if (!(nativeResult.imgCount === 0 && htmlResult.imgCount > 0)) {
+          result = nativeResult;
+        }
+      }
+    }
     writeOutput({
       ok: true,
       okFlag: '1',
