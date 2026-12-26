@@ -32,6 +32,7 @@
 - 列表分页大小通过响应式配置读取，切换配置后不会继续使用旧的 `pageSize`。
 - Markdown 中的原始 HTML 默认转义输出，避免笔记中未加反引号的标签或脚本破坏页面结构；正文图片默认附加 `loading="lazy" decoding="async"`。
 - `classic` 详情页将白底上对比度不足的浅黄链接压深为深琥珀色（`#9a6700`），保持首页外观不变的同时让详情页返回链接、正文外链与标签清晰可读。
+- 详情页补充了 `blockquote`、`ul`/`ol` 列表项与待办清单、表格（含宽表横向滚动）、行内代码（不影响 `pre > code`）和 `hr` 的基础样式，避免 Tailwind v4 Preflight 清除默认排版后失去层次；发布时间显示固定为 `Asia/Shanghai` 时区，保证 SSR 与客户端输出一致。
 - 页面语言标记设为 `zh-CN`，移除重复且在子路径下会 404 的 `/favicon.svg` 引用；站点规范地址统一为 `https://moires.guoyingwei.top`（覆盖 Canonical、Open Graph、JSON-LD、RSS 与 Sitemap）。
 - 保留六种主题：`classic`、`receipt`、`cyberpunk`、`academic`、`bento`、`pixel`。
 - 默认关闭热力图，并更新站点作者、仓库链接和站点元信息。
@@ -40,6 +41,30 @@
 
 `src/memos/` 保存从 iPhone / Mac 同步来的笔记。同步动作只负责把内容提交到
 `development`；网站构建再负责 Markdown 解析、主题渲染和静态页面生成。
+
+### `Moire: Sync` 快捷指令（`shortcuts/`）
+
+`shortcuts/` 下新增基于 Cherri（v3.0.0）编译的新版 `Moire: Sync` 快捷指令源码与构建脚本，用于替代旧版 `v1.0.0` 同步逻辑（与旧版 `Moire: Sync Notes to Github` 并存，始终直接读取既有 `Moire: Config` 配置，不接受外部输入覆盖，也不改动旧快捷指令）。
+
+主要特性：
+
+- **双方式指定文件夹**：默认使用原生「查找备忘录」文件夹标签（`Blog`），也可通过顶部 `@folder_name_override` 或 `Moire: Config` 中的 `folder` 字段按名称匹配切换文件夹。
+- **草稿前缀排除**：标题以 `_` 开头的笔记视为草稿，不会发布；若此前已发布后改名为 `_` 开头，会自动从远端删除，去掉 `_` 后重新发布。
+- **镜像删除与孤儿图片清理**：在源文件夹中直接删除或移出文件夹的笔记会同步从 `src/memos/` 删除，并清理不再被引用的孤儿图片；同时保留对 `[DEL]` 标记的兼容。
+- **离线 WebKit DOM 转 GFM Markdown**：在快捷指令内离线解析备忘录 HTML，支持围栏代码块（保留 `#` 注释与缩进）、行内代码、H2–H4 标题、加粗/斜体/删除线（处理首尾空白）、嵌套列表与待办清单、引用块、管道表格（不输出原始 `<br>`），并过滤 `file:///` 抠图等伪链接残留。
+- **多图原位上传与去重**：按正文出现顺序上传附件并在原位替换为相对路径；GIF 保留 `.gif` 格式，其余静态图最长边超过 1920px 时缩放并转为 JPEG（质量 `0.82`、去除元数据），在 `src/memos/images/` 下按 MD5 去重。
+- **固定 UTC+8 时间**：文件名与 Frontmatter 统一使用 `+08:00`（`YYYY-MM/YYYYMMDDHHmmss.md`，同秒冲突时追加 `-2` 等后缀）。
+- **原子提交与静默增量跳过**：通过 Git Data API 单次提交完成文件增删改，配合 `src/memos/.sync-manifest.json` 跳过未变更笔记；默认无变更不弹窗通知（顶部 `@notify_on_noop = false`）。
+
+本地构建与签名命令（需本机已安装 Cherri v3.0.0；若环境未安装 `pnpm`，可改用 `npm run shortcut:build`）：
+
+```sh
+pnpm run shortcut:build
+```
+
+该命令通过 Cherri v3.0.0 编译并使用 `/usr/bin/shortcuts sign` 签名，输出已加入 `.gitignore` 的 `shortcuts/dist/Moire-Sync.shortcut`。若本机存在旧版 `Moire: Sync Notes to Github` 且其过滤条件指向 `Blog` 文件夹，构建脚本会只读继承该本地文件夹绑定写入 `shortcuts/dist/Moire-Sync.shortcut`（不进入版本库）。
+
+待真机确认项：iOS/macOS 真机导入、大体积笔记 Data URL、404 Manifest 返回行为、附件顺序与 GIF 动画保留仍待真机实测确认。
 
 ## 本地开发与检查
 

@@ -9,6 +9,7 @@
   const publishedAtIso = $derived(publishedAt.toISOString());
   const publishedAtLabel = $derived(
     new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
@@ -147,6 +148,36 @@
     margin: 0 0 1em;
   }
 
+  .memo-content :global(ul) {
+    list-style: disc;
+    padding-left: 1.5rem;
+    margin: 0 0 1em;
+  }
+
+  .memo-content :global(ol) {
+    list-style: decimal;
+    padding-left: 1.5rem;
+    margin: 0 0 1em;
+  }
+
+  .memo-content :global(li > ul),
+  .memo-content :global(li > ol) {
+    margin: 0.25em 0;
+  }
+
+  .memo-content :global(ul:has(> li > input[type='checkbox'])) {
+    padding-left: 0;
+  }
+
+  .memo-content :global(li > ul:has(> li > input[type='checkbox'])) {
+    padding-left: 1.25rem;
+  }
+
+  .memo-content :global(li:has(> input[type='checkbox'])) {
+    list-style: none;
+    margin-left: 0;
+  }
+
   .memo-content :global(a) {
     color: var(--memo-accent-color, var(--accent-color, #9a6700));
   }
@@ -157,6 +188,17 @@
     height: auto;
     margin: 1.5rem auto;
     border-radius: 0.35rem;
+  }
+
+  .memo-content :global(blockquote) {
+    margin: 1.25rem 0;
+    padding: 0.15rem 0 0.15rem 1rem;
+    border-left: 3px solid color-mix(in srgb, var(--memo-accent-color, var(--text-color)) 45%, transparent);
+    color: color-mix(in srgb, var(--text-color) 78%, transparent);
+  }
+
+  .memo-content :global(blockquote p:last-child) {
+    margin-bottom: 0;
   }
 
   .memo-content :global(pre),
@@ -174,6 +216,40 @@
   .memo-content :global(code) {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 0.9em;
+  }
+
+  .memo-content :global(:not(pre) > code) {
+    padding: 0.15em 0.4em;
+    border-radius: 0.28rem;
+    background: color-mix(in srgb, var(--text-color) 8%, transparent);
+    font-size: 0.88em;
+  }
+
+  .memo-content :global(table) {
+    display: block;
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1.25rem 0;
+    font-size: 0.92em;
+  }
+
+  .memo-content :global(th),
+  .memo-content :global(td) {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--text-color) 15%, transparent);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .memo-content :global(th) {
+    font-weight: 600;
+    background: color-mix(in srgb, var(--text-color) 5%, transparent);
+  }
+
+  .memo-content :global(hr) {
+    margin: 2rem 0;
+    border: 0;
+    border-top: 1px solid color-mix(in srgb, var(--text-color) 14%, transparent);
   }
 
   .memo-content :global(.tag-link) {

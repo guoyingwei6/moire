@@ -1,0 +1,433 @@
+#define name Moire: Sync
+#define color blue
+#define glyph syncArrows
+
+#include 'actions/documents'
+#include 'actions/text'
+#include 'actions/web'
+#include 'actions/crypto'
+#include 'actions/images'
+#include 'actions/calendar'
+
+comment('Moire: Sync 使用说明
+
+1. 切换同步文件夹（两种方式二选一）：
+   - 方式 A（默认）：保持下方 folder_name_override 为空，直接在下方「查找备忘录」动作的文件夹标签中选择目标文件夹（默认已绑定 Blog）。
+   - 方式 B：填写顶部 folder_name_override，或在 Moire: Config 字典中添加 folder 键（按文件夹名称精确匹配，优先级高于原生标签）。
+
+2. 草稿规则：
+   - 标题以 _ 开头的笔记视为草稿，同步时会跳过；若此前已发布后改为 _ 开头，会自动从远端移除，去掉 _ 后重新发布。
+
+3. 静默模式开关：
+   - 顶部 notify_on_noop 默认为 false（无变更时不弹通知）；改为 true 后无变更也会弹出提示通知。
+
+4. 与旧版 Moire: Sync Notes to Github 并存，始终从 Moire: Config 读取配置（{ base_api, branch, auth, bot, folder? }）。')
+
+@folder_name_override = ""
+@notify_on_noop = false
+
+@dq = '"'
+@lb = '{'
+@rb = '}'
+
+@emptyInput = nothing()
+@rawConfig = run("Moire: Config", @emptyInput)
+@config = getDictionary(@rawConfig)
+
+@rawBaseApi = "{@config['base_api']}"
+@repoApiNoSuffix = replaceText('/contents/src/memos/?$', "", @rawBaseApi, false, true)
+@repoApiTrim = trimWhitespace(@repoApiNoSuffix)
+@repoApi = replaceText('/+$', "", @repoApiTrim, false, true)
+@branchRaw = "{@config['branch']}"
+@branch = trimWhitespace(@branchRaw)
+@authRaw = "{@config['auth']}"
+@auth = trimWhitespace(@authRaw)
+@botDict = getDictionary(@config['bot'])
+@botNameRaw = "{@botDict['name']}"
+@botName = trimWhitespace(@botNameRaw)
+@botEmailRaw = "{@botDict['email']}"
+@botEmail = trimWhitespace(@botEmailRaw)
+@cfgFolderRaw = "{@config['folder']}"
+@cfgFolder = trimWhitespace(@cfgFolderRaw)
+
+@repoApiLen = count(@repoApi, "Characters")
+if @repoApiLen == 0 {
+    alert("配置缺失：无法从 Moire: Config 的 base_api 推导 repo_api。", "Moire: Sync")
+    stop()
+}
+@branchLen = count(@branch, "Characters")
+if @branchLen == 0 {
+    alert("配置缺失：Moire: Config 缺少 branch。", "Moire: Sync")
+    stop()
+}
+@authLen = count(@auth, "Characters")
+if @authLen == 0 {
+    alert("配置缺失：Moire: Config 缺少 auth。", "Moire: Sync")
+    stop()
+}
+@botNameLen = count(@botName, "Characters")
+if @botNameLen == 0 {
+    alert("配置缺失：Moire: Config 的 bot.name 不能为空。", "Moire: Sync")
+    stop()
+}
+@botEmailLen = count(@botEmail, "Characters")
+if @botEmailLen == 0 {
+    alert("配置缺失：Moire: Config 的 bot.email 不能为空。", "Moire: Sync")
+    stop()
+}
+
+@overrideFolder = trimWhitespace(@folder_name_override)
+@effectiveFolder = @cfgFolder
+@overrideLen = count(@overrideFolder, "Characters")
+if @overrideLen > 0 {
+    @effectiveFolder = @overrideFolder
+}
+
+@effectiveFolderLen = count(@effectiveFolder, "Characters")
+if @effectiveFolderLen == 0 {
+    comment('MOIRE_PATCH_PRIMARY_FILTER_NOTES')
+    @notesList = filterNotes("Creation Date", "Oldest First")
+} else {
+    comment('MOIRE_PATCH_OVERRIDE_FILTER_NOTES')
+    @notesList = filterNotes("Creation Date", "Oldest First")
+}
+
+@refRaw = downloadURL("{@repoApi}/git/ref/heads/{@branch}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@refDict = getDictionary(@refRaw)
+@refObj = getDictionary(@refDict['object'])
+@headCommitSha = "{@refObj['sha']}"
+@headShaLen = count(@headCommitSha, "Characters")
+if @headShaLen == 0 {
+    @refErrMsg = "{@refDict['message']}"
+    alert("读取分支 HEAD 失败（{@branch}）：{@refErrMsg}", "Moire: Sync")
+    stop()
+}
+
+@commitRaw = downloadURL("{@repoApi}/git/commits/{@headCommitSha}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@commitDict = getDictionary(@commitRaw)
+@commitTreeObj = getDictionary(@commitDict['tree'])
+@baseTreeSha = "{@commitTreeObj['sha']}"
+@baseTreeLen = count(@baseTreeSha, "Characters")
+if @baseTreeLen == 0 {
+    @commitErrMsg = "{@commitDict['message']}"
+    alert("读取 HEAD Commit Tree 失败：{@commitErrMsg}", "Moire: Sync")
+    stop()
+}
+
+@remoteTreeRaw = downloadURL("{@repoApi}/git/trees/{@baseTreeSha}?recursive=1", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@remoteTreeText = "{@remoteTreeRaw}"
+@remoteTreeB64 = base64Encode(@remoteTreeText, "None")
+
+@manifestRespRaw = downloadURL("{@repoApi}/contents/src/memos/.sync-manifest.json?ref={@headCommitSha}", {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@manifestRespText = "{@manifestRespRaw}"
+@manifestRespB64 = base64Encode(@manifestRespText, "None")
+
+@metaLines = ""
+for note in @notesList {
+    @idx = RepeatIndex
+    comment('MOIRE_PATCH_NOTE_PROP:title')
+    @noteName = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:folder')
+    @noteFolder = "{note}"
+    comment('MOIRE_PATCH_NOTE_PROP:creationDate')
+    @noteCreatedIso = formatDate(note, "ISO 8601")
+    comment('MOIRE_PATCH_NOTE_PROP:modificationDate')
+    @noteModifiedIso = formatDate(note, "ISO 8601")
+
+    @nameB64 = base64Encode(@noteName, "None")
+    @folderB64 = base64Encode(@noteFolder, "None")
+    @createdIsoB64 = base64Encode(@noteCreatedIso, "None")
+    @modifiedIsoB64 = base64Encode(@noteModifiedIso, "None")
+    @metaLines = "{@metaLines}\n{@idx}|{@nameB64}|{@folderB64}|{@createdIsoB64}|{@modifiedIsoB64}"
+}
+
+@folderOverrideB64 = base64Encode(@effectiveFolder, "None")
+@notesMetaB64 = base64Encode(@metaLines, "None")
+@planPayload = "{@lb}{@dq}mode{@dq}:{@dq}plan_notes{@dq},{@dq}folderOverrideB64{@dq}:{@dq}{@folderOverrideB64}{@dq},{@dq}notesMetaB64{@dq}:{@dq}{@notesMetaB64}{@dq},{@dq}remoteTreeB64{@dq}:{@dq}{@remoteTreeB64}{@dq},{@dq}manifestRespB64{@dq}:{@dq}{@manifestRespB64}{@dq}{@rb}"
+@planPayloadB64 = base64Encode(@planPayload, "None")
+@planHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@planPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__GIT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@planHtmlB64 = base64Encode(@planHtml, "None")
+@planUrl = url("data:text/html;base64,{@planHtmlB64}")
+@planPage = getWebpageContents(@planUrl)
+@planOutText = "{@planPage}"
+@planRes = getDictionary(@planOutText)
+
+@planOkStr = "{@planRes['okFlag']}"
+if @planOkStr != "1" {
+    @planErr = "{@planRes['error']}"
+    alert("规划同步任务失败：{@planErr}", "Moire: Sync")
+    stop()
+}
+
+@confirmEmptyStr = "{@planRes['confirmEmptyFlag']}"
+if @confirmEmptyStr == "1" {
+    confirm("目标文件夹匹配到 0 篇活跃笔记，但远端仍有存量笔记。确认要清空远端吗？", "Moire: Sync")
+} else {
+    if @confirmEmptyStr != "0" {
+        alert("规划结果异常：confirmEmptyFlag 无效（{@confirmEmptyStr}），已中止。", "Moire: Sync")
+        stop()
+    }
+}
+
+@todoNotes = @planRes['todoNotes']
+@existingImages = getDictionary(@planRes['existingImages'])
+@stateB64 = "{@planRes['stateB64']}"
+
+@processedLines = ""
+@uploadedImgLines = ""
+@sessionUploaded = {}
+
+for todo in @todoNotes {
+    @todoDict = getDictionary(todo)
+    @todoIdxText = "{@todoDict['idx']}"
+    @todoIdx = number(@todoIdxText)
+    @relPath = "{@todoDict['relPath']}"
+    @todoNameB64 = "{@todoDict['nameB64']}"
+    @createdLocalIso = "{@todoDict['createdLocalIso']}"
+    @modifiedLocalIso = "{@todoDict['modifiedLocalIso']}"
+
+    @noteObj = getListItem(@notesList, @todoIdx)
+    @noteHtml = makeHTML(@noteObj, true)
+    @noteHtmlText = "{@noteHtml}"
+    @noteHtmlB64 = base64Encode(@noteHtmlText, "None")
+    @todoCreatedIsoB64 = base64Encode(@createdLocalIso, "None")
+    @todoModifiedIsoB64 = base64Encode(@modifiedLocalIso, "None")
+
+    @mdPayload = "{@lb}{@dq}htmlB64{@dq}:{@dq}{@noteHtmlB64}{@dq},{@dq}nameB64{@dq}:{@dq}{@todoNameB64}{@dq},{@dq}createdIsoB64{@dq}:{@dq}{@todoCreatedIsoB64}{@dq},{@dq}modifiedIsoB64{@dq}:{@dq}{@todoModifiedIsoB64}{@dq}{@rb}"
+    @mdPayloadB64 = base64Encode(@mdPayload, "None")
+    @mdHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@mdPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__NOTE_TO_MD_B64__'),c=>c.charCodeAt(0))))</script>"
+    @mdHtmlB64 = base64Encode(@mdHtml, "None")
+    @mdUrl = url("data:text/html;base64,{@mdHtmlB64}")
+    @mdPage = getWebpageContents(@mdUrl)
+    @mdOutText = "{@mdPage}"
+    @mdRes = getDictionary(@mdOutText)
+
+    @mdOkStr = "{@mdRes['okFlag']}"
+    if @mdOkStr != "1" {
+        @mdErr = "{@mdRes['error']}"
+        alert("Markdown 转换失败（{@relPath}）：{@mdErr}", "Moire: Sync")
+        stop()
+    }
+    @markdownB64 = "{@mdRes['markdownB64']}"
+    @mdImgCountText = "{@mdRes['imgCount']}"
+    @mdImgCount = number(@mdImgCountText)
+    @mdImgTokenRaw = "{@mdRes['imgToken']}"
+    @mdImgToken = trimWhitespace(@mdImgTokenRaw)
+    @mdImgTokenLen = count(@mdImgToken, "Characters")
+    if @mdImgTokenLen == 0 {
+        @mdImgToken = "MOIRE_IMG"
+    }
+
+    @noteImages = getImages(@noteObj)
+    @actualImgCount = count(@noteImages, "Items")
+    if @mdImgCount != @actualImgCount {
+        alert("图片数量不一致（{@relPath}）：正文占位符 {@mdImgCount} 张，附件提取 {@actualImgCount} 张，已中止以避免图片错位。", "Moire: Sync")
+        stop()
+    }
+
+    @noteImgsCsv = ""
+    for img in @noteImages {
+        @rawExt = getImageDetail(img, 'File Extension')
+        @extLower = lowercase("{@rawExt}")
+        @processedImg = img
+        @fileExt = "jpg"
+
+        if @extLower == "gif" {
+            @fileExt = "gif"
+        } else {
+            @imgWText = getImageDetail(img, 'Width')
+            @imgHText = getImageDetail(img, 'Height')
+            @imgW = number(@imgWText)
+            @imgH = number(@imgHText)
+            @needsResize = "0"
+            if @imgW > 1920 {
+                @needsResize = "1"
+            }
+            if @imgH > 1920 {
+                @needsResize = "1"
+            }
+            @candidateImg = img
+            if @needsResize == "1" {
+                @candidateImg = resizeImageByLongestEdge(img, "1920")
+            }
+            @processedImg = convertToJPEG(@candidateImg, 0.82, false)
+            @fileExt = "jpg"
+        }
+
+        @imgMd5 = hash(@processedImg, "MD5")
+        @fileName = "{@imgMd5}.{@fileExt}"
+        @lookupKey = "{@imgMd5}_{@fileExt}"
+
+        @existingHit = getValue(@existingImages, @lookupKey)
+        @existingHitStr = "{@existingHit}"
+        @sessionHit = getValue(@sessionUploaded, @lookupKey)
+        @sessionHitStr = "{@sessionHit}"
+
+        @needUpload = "1"
+        @existingLen = count(@existingHitStr, "Characters")
+        if @existingLen > 0 {
+            @needUpload = "0"
+        }
+        @sessionLen = count(@sessionHitStr, "Characters")
+        if @sessionLen > 0 {
+            @needUpload = "0"
+        }
+
+        if @needUpload == "1" {
+            @imgB64 = base64Encode(@processedImg, "None")
+            @blobJson = "{@lb}{@dq}content{@dq}:{@dq}{@imgB64}{@dq},{@dq}encoding{@dq}:{@dq}base64{@dq}{@rb}"
+            @blobFile = setName(@blobJson, "blob.json", true)
+            @blobResp = fileRequest("{@repoApi}/git/blobs", "POST", @blobFile, {
+                "Authorization": "{@auth}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json"
+            })
+            @blobRespDict = getDictionary(@blobResp)
+            @blobSha = "{@blobRespDict['sha']}"
+            @blobShaLen = count(@blobSha, "Characters")
+            if @blobShaLen == 0 {
+                @blobErr = "{@blobRespDict['message']}"
+                alert("上传图片 Blob 失败（{@fileName}）：{@blobErr}", "Moire: Sync")
+                stop()
+            }
+            @sessionUploaded = setValue(@sessionUploaded, @lookupKey, @blobSha)
+            @uploadedImgLines = "{@uploadedImgLines}\n{@fileName}|{@blobSha}"
+        }
+
+        @csvLen = count(@noteImgsCsv, "Characters")
+        if @csvLen > 0 {
+            @noteImgsCsv = "{@noteImgsCsv},{@fileName}"
+        } else {
+            @noteImgsCsv = "{@fileName}"
+        }
+    }
+
+    @processedLines = "{@processedLines}\n{@relPath}|{@todoNameB64}|{@createdLocalIso}|{@modifiedLocalIso}|{@markdownB64}|{@noteImgsCsv}|{@mdImgToken}"
+}
+
+@deviceB64 = ""
+@processedB64 = base64Encode(@processedLines, "None")
+@uploadedImgsB64 = base64Encode(@uploadedImgLines, "None")
+
+@buildPayload = "{@lb}{@dq}mode{@dq}:{@dq}build_tree{@dq},{@dq}baseTreeSha{@dq}:{@dq}{@baseTreeSha}{@dq},{@dq}deviceB64{@dq}:{@dq}{@deviceB64}{@dq},{@dq}stateB64{@dq}:{@dq}{@stateB64}{@dq},{@dq}processedB64{@dq}:{@dq}{@processedB64}{@dq},{@dq}uploadedImgsB64{@dq}:{@dq}{@uploadedImgsB64}{@dq}{@rb}"
+@buildPayloadB64 = base64Encode(@buildPayload, "None")
+@buildHtml = "<!DOCTYPE html><meta charset=utf-8><pre id=out></pre><script>window.IN='{@buildPayloadB64}';eval(new TextDecoder().decode(Uint8Array.from(atob('__GIT_PLANNER_B64__'),c=>c.charCodeAt(0))))</script>"
+@buildHtmlB64 = base64Encode(@buildHtml, "None")
+@buildUrl = url("data:text/html;base64,{@buildHtmlB64}")
+@buildPage = getWebpageContents(@buildUrl)
+@buildOutText = "{@buildPage}"
+@buildRes = getDictionary(@buildOutText)
+
+@buildOkStr = "{@buildRes['okFlag']}"
+if @buildOkStr != "1" {
+    @buildErr = "{@buildRes['error']}"
+    alert("构建 Git Tree 失败：{@buildErr}", "Moire: Sync")
+    stop()
+}
+
+@hasChangesStr = "{@buildRes['hasChangesFlag']}"
+if @hasChangesStr != "1" {
+    if @hasChangesStr != "0" {
+        alert("构建结果异常：hasChangesFlag 无效（{@hasChangesStr}），已中止。", "Moire: Sync")
+        stop()
+    }
+    if @notify_on_noop == true {
+        showNotification("已是最新，无需同步", "Moire: Sync", false)
+    }
+    stop()
+}
+
+@treePayloadJson = "{@buildRes['treePayloadJson']}"
+@treeFile = setName(@treePayloadJson, "tree.json", true)
+@newTreeResp = fileRequest("{@repoApi}/git/trees", "POST", @treeFile, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+})
+@newTreeDict = getDictionary(@newTreeResp)
+@newTreeSha = "{@newTreeDict['sha']}"
+@newTreeLen = count(@newTreeSha, "Characters")
+if @newTreeLen == 0 {
+    @newTreeErr = "{@newTreeDict['message']}"
+    alert("创建 Git Tree 失败：{@newTreeErr}", "Moire: Sync")
+    stop()
+}
+if @newTreeSha == @baseTreeSha {
+    if @notify_on_noop == true {
+        showNotification("已是最新，无需同步", "Moire: Sync", false)
+    }
+    stop()
+}
+
+@commitMessage = "{@buildRes['commitMessage']}"
+@newCommitResp = jsonRequest("{@repoApi}/git/commits", "POST", {
+    "message": "{@commitMessage}",
+    "tree": "{@newTreeSha}",
+    "parents": ["{@headCommitSha}"],
+    "author": {
+        "name": "{@botName}",
+        "email": "{@botEmail}"
+    },
+    "committer": {
+        "name": "{@botName}",
+        "email": "{@botEmail}"
+    }
+}, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+})
+@newCommitDict = getDictionary(@newCommitResp)
+@newCommitSha = "{@newCommitDict['sha']}"
+@newCommitLen = count(@newCommitSha, "Characters")
+if @newCommitLen == 0 {
+    @newCommitErr = "{@newCommitDict['message']}"
+    alert("创建 Commit 失败：{@newCommitErr}", "Moire: Sync")
+    stop()
+}
+
+@refPatchJson = "{@lb}{@dq}sha{@dq}:{@dq}{@newCommitSha}{@dq}{@rb}"
+@refPatchFile = setName(@refPatchJson, "ref.json", true)
+@patchResp = fileRequest("{@repoApi}/git/refs/heads/{@branch}", "PATCH", @refPatchFile, {
+    "Authorization": "{@auth}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+})
+@patchDict = getDictionary(@patchResp)
+@patchObj = getDictionary(@patchDict['object'])
+@updatedSha = "{@patchObj['sha']}"
+@updatedRef = "{@patchDict['ref']}"
+@expectedRef = "refs/heads/{@branch}"
+@patchOk = "0"
+if @updatedSha == @newCommitSha {
+    if @updatedRef == @expectedRef {
+        @patchOk = "1"
+    }
+}
+if @patchOk != "1" {
+    @patchErr = "{@patchDict['message']}"
+    alert("更新分支引用失败（{@branch}）：返回值不匹配（ref={@updatedRef}，sha={@updatedSha}，msg={@patchErr}）", "Moire: Sync")
+    stop()
+}
+
+@summary = "{@buildRes['summary']}"
+showNotification(@summary, "Moire: Sync", true)
