@@ -188,14 +188,14 @@
 
     for (var i = 0; i < lines.length; i += 1) {
       var line = lines[i];
-      var fenceMatch = line.match(/^(`{3,}|~{3,})/);
+      var fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
       if (fenceMatch) {
         if (!fenceMarker) {
           fenceMarker = fenceMatch[1];
         } else if (
           fenceMatch[1].charAt(0) === fenceMarker.charAt(0) &&
           fenceMatch[1].length >= fenceMarker.length &&
-          line.trim() === fenceMatch[1]
+          fenceMatch[2].trim() === ''
         ) {
           fenceMarker = '';
         }

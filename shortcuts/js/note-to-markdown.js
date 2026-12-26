@@ -1438,32 +1438,103 @@
     return results;
   }
 
+  function hasIndentedListAfterFence(linesArr, openIdx, fChar, fLen) {
+    for (var k = openIdx + 1; k < linesArr.length; k += 1) {
+      var cm = linesArr[k].match(/^([ \t]{0,3})(`{3,}|~{3,})(.*)$/);
+      if (cm && cm[2].charAt(0) === fChar && cm[2].length >= fLen && cm[3].trim() === '') {
+        for (var n = k + 1; n < linesArr.length; n += 1) {
+          if (linesArr[n].trim() === '') continue;
+          return /^[ \t]{2,}(?:[-*+]|\d+[.)])[ \t]+/.test(linesArr[n]);
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function normalizeTitleForCompare(str) {
+    return String(str || '')
+      .replace(/^[ \t]*#{1,6}[ \t]+/, '')
+      .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '')
+      .replace(/^[ \t]*>[ \t]?/, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\+\+/g, '')
+      .replace(/\\([\\`*{}\[\]()#+\-.!_>|])/g, '$1')
+      .replace(/[*_~`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function ensureLeadingTitle(markdown, noteName) {
+    var cleanName = String(noteName || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleanName) return markdown;
+    var mdStr = String(markdown || '');
+    var headingLine = /^#[^\s#]/.test(cleanName) ? cleanName : '# ' + cleanName;
+    if (!mdStr.trim()) return headingLine;
+    var lines = mdStr.split(/\r?\n/);
+    var firstLine = '';
+    for (var i = 0; i < lines.length; i += 1) {
+      if (lines[i].trim() !== '') {
+        firstLine = lines[i];
+        break;
+      }
+    }
+    if (/^(`{3,}|~{3,})/.test(cleanName) && /^[ \t]*(`{3,}|~{3,})/.test(firstLine)) {
+      return mdStr;
+    }
+    var normFirst = normalizeTitleForCompare(firstLine);
+    var normName = normalizeTitleForCompare(cleanName);
+    var prefixName = normName.replace(/(?:…|\.{3})$/, '').trim();
+    if (normFirst === normName || (prefixName.length >= 12 && normFirst.indexOf(prefixName) === 0)) {
+      return mdStr;
+    }
+    return headingLine + '\n\n' + mdStr;
+  }
+
   function finalizeNativeMarkdown(nativeMd, doc, renderTableFn, imgToken) {
     var lines = String(nativeMd || '').replace(/\r\n?/g, '\n').split('\n');
     var outLines = [];
     var inFence = false;
     var fenceChar = '';
     var fenceLen = 0;
+    var fencePad = '';
+    var listContentIndent = 0;
+    var hadBlankSinceList = false;
     var nativeImgCount = 0;
 
     for (var i = 0; i < lines.length; i += 1) {
       var line = lines[i];
-      var fm = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+      var fm = line.match(/^([ \t]{0,3})(`{3,}|~{3,})(.*)$/);
       if (fm) {
-        var run = fm[1];
+        var run = fm[2];
         var ch = run.charAt(0);
         if (!inFence) {
           inFence = true;
           fenceChar = ch;
           fenceLen = run.length;
-        } else if (ch === fenceChar && run.length >= fenceLen && fm[2].trim() === '') {
+          if (listContentIndent > 0 && (!hadBlankSinceList || hasIndentedListAfterFence(lines, i, ch, run.length))) {
+            var existingCols = fm[1].replace(/\t/g, '    ').length;
+            fencePad = listContentIndent > existingCols ? new Array(listContentIndent - existingCols + 1).join(' ') : '';
+          } else {
+            listContentIndent = 0;
+            hadBlankSinceList = false;
+            fencePad = '';
+          }
+          outLines.push(fencePad + line);
+        } else if (ch === fenceChar && run.length >= fenceLen && fm[3].trim() === '') {
+          outLines.push(fencePad + line);
           inFence = false;
+          if (fencePad) {
+            hadBlankSinceList = false;
+          }
+          fencePad = '';
+        } else {
+          outLines.push(fencePad + line);
         }
-        outLines.push(line);
         continue;
       }
       if (inFence) {
-        outLines.push(line);
+        outLines.push(line ? fencePad + line : '');
         continue;
       }
       var cleaned = line.replace(/[ \t]+$/, '');
@@ -1473,6 +1544,28 @@
         nativeImgCount += 1;
         return '{{' + imgToken + '_' + nativeImgCount + '}}';
       });
+      if (cleaned.trim() === '') {
+        if (listContentIndent > 0) hadBlankSinceList = true;
+        outLines.push('');
+        continue;
+      }
+      var lm = cleaned.match(/^([ \t]*)([-*+]|\d+[.)])([ \t]+)/);
+      if (lm) {
+        var lmLeadCols = lm[1].replace(/\t/g, '    ').length;
+        if (listContentIndent === 0 && lmLeadCols >= 4) {
+          cleaned = cleaned.replace(/^[ \t]+/, '');
+          listContentIndent = lm[2].length + lm[3].length;
+        } else {
+          listContentIndent = lmLeadCols + lm[2].length + lm[3].length;
+        }
+        hadBlankSinceList = false;
+      } else {
+        var lineLeadCols = cleaned.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;
+        if (lineLeadCols < listContentIndent) {
+          listContentIndent = 0;
+          hadBlankSinceList = false;
+        }
+      }
       outLines.push(cleaned);
     }
 
@@ -1531,6 +1624,7 @@
     var input = JSON.parse(base64ToUtf8(window.IN));
     var html = base64ToUtf8(input && input.htmlB64);
     var nativeMd = base64ToUtf8(input && input.nativeMdB64);
+    var noteName = base64ToUtf8(input && input.nameB64);
     if (!html.trim()) {
       throw new Error('Empty HTML extracted from note');
     }
@@ -1555,6 +1649,7 @@
         }
       }
     }
+    result.markdown = ensureLeadingTitle(result.markdown, noteName);
     writeOutput({
       ok: true,
       okFlag: '1',
